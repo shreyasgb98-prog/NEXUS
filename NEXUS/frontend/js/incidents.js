@@ -6,6 +6,7 @@ class IncidentManager {
     constructor() {
         this.incidents = [];
         this.selectedIncident = null;
+        this.selectedIncidentIds = new Set();
         this.expandedIncidentIds = new Set();
         this.incidentCounter = 0;
         this.unacknowledgedCount = 0;
@@ -389,7 +390,7 @@ class IncidentManager {
             id: incId,
             start_window: alertRecord.window,
             end_window: alertRecord.window + 2,
-            time: now.toLocaleTimeString(),
+            time: now.toLocaleString(undefined, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }),
             type: alertRecord.type,
             severity: alertRecord.severity.toUpperCase(), // HIGH, MEDIUM, LOW
             status: 'OPEN', // OPEN, ACKNOWLEDGED, RESOLVED, FALSE_POSITIVE
@@ -450,6 +451,7 @@ class IncidentManager {
         this.selectedIncident = incident;
         this.renderIncidentsTable();
         this.renderDefensivePlaybook(incident);
+        window.dispatchEvent(new CustomEvent('nexus:incident-selection-changed'));
 
         if (incident) {
             const evView = document.getElementById('evidenceView');
@@ -581,6 +583,8 @@ class IncidentManager {
                 if (window.nexusApp && window.nexusApp.opsConsole) {
                     window.nexusApp.opsConsole.showToast('PERSISTENCE ERROR', `Failed to save ${newStatus} for ${incId} (HTTP ${resp.status}).`, 'danger');
                 }
+            } else if ((newStatus === 'FALSE_POSITIVE' || newStatus === 'RESOLVED') && window.nexusApp && window.nexusApp.settingsManager && typeof window.nexusApp.settingsManager.loadMlStatus === 'function') {
+                window.nexusApp.settingsManager.loadMlStatus();
             }
         } catch (e) {
             console.error(`[NEXUS] Network error persisting status for ${incId}:`, e);
@@ -833,6 +837,9 @@ class IncidentManager {
             const isResolvedRow = inc.status === 'RESOLVED' || inc.status === 'FALSE_POSITIVE';
             html += `
                 <tr class="${isSelected ? 'selected' : ''}${isResolvedRow ? ' row-resolved' : ''}" data-inc-id="${inc.id}">
+                    <td style="width: 24px; text-align: center;">
+                        <input type="checkbox" class="inc-select-cb workstation-checkbox" data-inc-id="${inc.id}" ${this.selectedIncidentIds.has(inc.id) ? 'checked' : ''} title="Include in Ask NEXUS context">
+                    </td>
                     <td style="width: 24px;">
                         <button class="expand-row-btn" data-inc-id="${inc.id}" title="Toggle Document Inspection">${isExpanded ? '&#x25BC;' : '&#x25B6;'}</button>
                     </td>
@@ -851,7 +858,7 @@ class IncidentManager {
             if (isExpanded) {
                 html += `
                     <tr class="expanded-detail-row">
-                        <td colspan="9" style="padding: 0;">
+                        <td colspan="10" style="padding: 0;">
                             <div class="row-detail-pane">
                                 <div class="detail-pane-tabs">
                                     <button class="detail-tab active" data-inc-id="${inc.id}" data-pane="table">Table View</button>
@@ -866,7 +873,7 @@ class IncidentManager {
                                             <tr><td>Incident ID</td><td>${inc.id}</td></tr>
                                             <tr><td>Time Bounds</td><td>Window #${inc.start_window} &rarr; #${inc.end_window} (${inc.time})</td></tr>
                                             <tr><td>Classification</td><td>${inc.type}</td></tr>
-                                            <tr><td>Severity & Confidence</td><td>${inc.severity} (Confidence: ${(inc.confidence * 100).toFixed(0)}%)</td></tr>
+                                            <tr><td>Severity & Confidence</td><td>${inc.severity} (Confidence: ${(inc.confidence !== null && inc.confidence !== undefined && !isNaN(inc.confidence)) ? `${(Number(inc.confidence) * 100).toFixed(0)}%` : '--'})</td></tr>
                                             <tr><td>Attacker MAC</td><td><span class="badge-mac">${attackerMac}</span></td></tr>
                                             <tr><td>Hardware Profile</td><td><span class="badge-hardware font-mono"><span class="hardware-icon">&#x2699;</span> ${inc.hardware_profile || (isLiveMode ? 'N/A (Count-Only)' : '[ESP8266/ESP32 DEAUTHER]')}</span></td></tr>
                                             <tr><td>Injection Alert</td><td>${(inc.raw_injection_count && inc.raw_injection_count > 0) ? '<span style="color: var(--status-rose); font-weight: 700;">RAW FRAME INJECTION DETECTED (' + inc.raw_injection_count + ' frames)</span>' : '<span style="color: var(--text-muted);">None</span>'}</td></tr>
@@ -905,10 +912,24 @@ class IncidentManager {
         // Row Selection and Expansion Click Handlers
         tbody.querySelectorAll('tr[data-inc-id]').forEach(tr => {
             tr.onclick = (e) => {
-                if (e.target.closest('.expand-row-btn')) return;
+                if (e.target.closest('.expand-row-btn') || e.target.closest('.inc-select-cb')) return;
                 const incId = tr.dataset.incId;
                 const inc = this.incidents.find(i => i.id === incId);
                 if (inc) this.selectIncident(inc);
+            };
+        });
+
+        tbody.querySelectorAll('.inc-select-cb').forEach(cb => {
+            cb.onclick = (e) => e.stopPropagation();
+            cb.onchange = (e) => {
+                e.stopPropagation();
+                const incId = cb.dataset.incId;
+                if (cb.checked) {
+                    this.selectedIncidentIds.add(incId);
+                } else {
+                    this.selectedIncidentIds.delete(incId);
+                }
+                window.dispatchEvent(new CustomEvent('nexus:incident-selection-changed'));
             };
         });
 
@@ -1199,7 +1220,7 @@ class IncidentManager {
         const playbookTargetBssid = incident.target_bssid || (isLiveMode ? 'N/A (Window)' : '00:14:2D:E1:92:40');
         const playbookChannel = incident.channel || (window.nexusApp && window.nexusApp.primaryChannel) || '--';
         const playbookWin = incident.start_window ?? incident.window_id ?? '--';
-        const playbookConf = (typeof incident.confidence === 'number') ? `${(incident.confidence * 100).toFixed(0)}%` : '--';
+        const playbookConf = (incident.confidence !== null && incident.confidence !== undefined && !isNaN(incident.confidence)) ? `${(Number(incident.confidence) * 100).toFixed(0)}%` : '--';
         const isCountOnlyLive = isLiveMode && !incident.raw_packets && (!incident.raw_injection_count || incident.raw_injection_count === 0);
         const pcapLabel = isCountOnlyLive ? '&#x2913; Export Synthetic PCAP' : '&#x2913; Export Incident PCAP';
         const pcapTitle = isCountOnlyLive
@@ -1229,6 +1250,15 @@ class IncidentManager {
         if (!incident.remediation_steps.includes(0)) {
             incident.remediation_steps.unshift(0);
         }
+
+        const hasValidAttackerMac = playbookAttackerMac && !String(playbookAttackerMac).startsWith('N/A');
+        const hasValidTargetBssid = playbookTargetBssid && !String(playbookTargetBssid).startsWith('N/A');
+        const aclTargetHtml = hasValidAttackerMac
+            ? `attacker MAC <code class="font-mono" style="color: var(--accent-sky);">${playbookAttackerMac}</code>`
+            : 'the offending source MAC (inspect WLC/AP logs)';
+        const aidTargetHtml = hasValidTargetBssid
+            ? `target AP radio <code class="font-mono">${playbookTargetBssid}</code>`
+            : 'the affected AP radio';
 
         container.innerHTML = `
             <div class="playbook-header">
@@ -1291,11 +1321,11 @@ class IncidentManager {
                     </label>
                     <label class="remediation-checklist-item">
                         <input type="checkbox" data-step-index="1" ${incident.remediation_steps.includes(1) ? 'checked' : ''}>
-                        <span><strong>WLC ACL Blacklist</strong> &mdash; Add attacker MAC <code class="font-mono" style="color: var(--accent-sky);">${playbookAttackerMac}</code> to hardware filtering tables on access controller.</span>
+                        <span><strong>WLC ACL Blacklist</strong> &mdash; Add ${aclTargetHtml} to hardware filtering tables on access controller.</span>
                     </label>
                     <label class="remediation-checklist-item">
                         <input type="checkbox" data-step-index="2" ${incident.remediation_steps.includes(2) ? 'checked' : ''}>
-                        <span><strong>Terminate AID Session States</strong> &mdash; Purge orphaned Association ID state machines on target AP radio <code class="font-mono">${playbookTargetBssid}</code> to mitigate client starvation.</span>
+                        <span><strong>Terminate AID Session States</strong> &mdash; Purge orphaned Association ID state machines on ${aidTargetHtml} to mitigate client starvation.</span>
                     </label>
                     <label class="remediation-checklist-item">
                         <input type="checkbox" data-step-index="3" ${incident.remediation_steps.includes(3) ? 'checked' : ''}>

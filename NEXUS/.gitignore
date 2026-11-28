@@ -1,0 +1,28 @@
+# Virtual Environments
+.venv/
+venv/
+backend/.venv/
+
+# Python Cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# SQLite Runtime Databases & Vault/Prefs
+database/*.db
+database/*.db-wal
+database/*.db-shm
+database/rag_index/
+database/.vault_key
+database/.ui_prefs.json
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Secrets, Keys & Logs
+.env
+.env.*
+*.key
+.vault_key
+*.log

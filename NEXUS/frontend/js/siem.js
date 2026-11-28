@@ -85,7 +85,7 @@ class SIEMLogExplorer {
             case 'ble':      return (w.payload && w.payload.ble     != null) ? w.payload.ble     : 0;
             case 'rogue':    return (w.payload && w.payload.rogue   != null) ? w.payload.rogue   : 0;
             case 'nfc':      return (w.payload && w.payload.nfc     != null) ? w.payload.nfc     : 0;
-            case 'rssi':     return (w.payload && w.payload.rssi    != null) ? w.payload.rssi    : -70;
+            case 'rssi':     return (w.payload && w.payload.rssi    != null) ? w.payload.rssi    : null;
             case 'z_deauth': return (w.metrics && w.metrics.deauth) ? w.metrics.deauth.z_score  : 0;
             case 'z_mgmt':   return (w.metrics && w.metrics.mgmt)   ? w.metrics.mgmt.z_score    : 0;
             case 'z_ble':    return (w.metrics && w.metrics.ble)    ? w.metrics.ble.z_score     : 0;
@@ -141,6 +141,7 @@ class SIEMLogExplorer {
     _matchesFilters(w) {
         for (const f of this.activeFilters) {
             const val = this.getFieldValue(w, f.field);
+            if (val === null || val === undefined) return false;
             if (f.op === 'eq') {
                 if (typeof f.value === 'string') {
                     if (!String(val).toLowerCase().includes(f.value.toLowerCase())) return false;

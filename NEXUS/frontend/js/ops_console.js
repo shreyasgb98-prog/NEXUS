@@ -381,21 +381,71 @@ class OpsConsoleManager {
         // 3. Transmitter Sources (BSSIDs)
         const sourcesContainer = document.getElementById('distSources');
         if (sourcesContainer) {
-            const sampleSources = [
-                { bssid: '00:14:2D:E1:92:40', ssid: 'Campus-Corp', hits: 142 + (app.windowCount % 8), type: 'Trusted AP' },
-                { bssid: '00:11:22:33:44:55', ssid: 'Campus-Corp-Fake', hits: app.allEvents.filter(e => e.type.includes('evil-twin')).length, type: 'Rogue AP' },
-                { bssid: 'A4:2B:B0:1F:7C:10', ssid: 'IoT-Gateway', hits: 45 + (app.windowCount % 4), type: 'Infrastructure' }
-            ];
+            let sources = [];
+            if (app.mode === 'SIMULATION') {
+                sources = [
+                    { bssid: '00:14:2D:E1:92:40', ssid: 'Campus-Corp', hits: 142 + (app.windowCount % 8), type: 'Trusted AP' },
+                    { bssid: '00:11:22:33:44:55', ssid: 'Campus-Corp-Fake', hits: app.allEvents.filter(e => e.type.includes('evil-twin')).length, type: 'Rogue AP' },
+                    { bssid: 'A4:2B:B0:1F:7C:10', ssid: 'IoT-Gateway', hits: 45 + (app.windowCount % 4), type: 'Infrastructure' }
+                ];
+            } else {
+                const seen = new Map();
+                const discovered = Array.isArray(app.discoveredAps) ? app.discoveredAps : [];
+                discovered.forEach(ap => {
+                    if (!ap || !ap.bssid) return;
+                    const bssid = String(ap.bssid).toUpperCase();
+                    seen.set(bssid, {
+                        bssid,
+                        ssid: ap.ssid || '<Hidden SSID>',
+                        hits: ap.hits ?? 1,
+                        type: ap.ch !== undefined ? `CH ${ap.ch}` : 'Discovered AP'
+                    });
+                });
+                const trusted = (app.incidentManager && Array.isArray(app.incidentManager.trustedAps)) ? app.incidentManager.trustedAps : [];
+                trusted.forEach(ap => {
+                    if (!ap || !ap.bssid || ap.bssid === '00:14:2D:E1:92:40') return;
+                    const bssid = String(ap.bssid).toUpperCase();
+                    if (!seen.has(bssid)) {
+                        seen.set(bssid, {
+                            bssid,
+                            ssid: ap.ssid || '<Hidden SSID>',
+                            hits: 1,
+                            type: 'Trusted AP'
+                        });
+                    }
+                });
+                (app.allEvents || []).forEach(ev => {
+                    const mac = ev.attacker_mac || ev.target_bssid;
+                    if (!mac || mac.startsWith('N/A')) return;
+                    const bssid = String(mac).toUpperCase();
+                    const existing = seen.get(bssid);
+                    if (existing) {
+                        existing.hits += 1;
+                    } else {
+                        seen.set(bssid, {
+                            bssid,
+                            ssid: ev.type || 'Observed Node',
+                            hits: 1,
+                            type: 'Alert Source'
+                        });
+                    }
+                });
+                sources = Array.from(seen.values()).slice(0, 5);
+            }
 
-            sourcesContainer.innerHTML = sampleSources.map(s => `
-                <div class="dist-source-item">
-                    <div style="min-width: 0;">
-                        <div class="source-bssid font-mono">${s.bssid}</div>
-                        <div class="source-ssid">${s.ssid} &bull; <span class="${s.type === 'Rogue AP' ? 'text-rose' : 'text-muted'}">${s.type}</span></div>
+            if (sources.length === 0) {
+                sourcesContainer.innerHTML = `<div class="empty-state-text" style="padding: 10px 0; font-size: 10px;">Awaiting live BSSID frames</div>`;
+            } else {
+                sourcesContainer.innerHTML = sources.map(s => `
+                    <div class="dist-source-item">
+                        <div style="min-width: 0;">
+                            <div class="source-bssid font-mono">${s.bssid}</div>
+                            <div class="source-ssid">${s.ssid} &bull; <span class="${s.type === 'Rogue AP' || s.type === 'Alert Source' ? 'text-rose' : 'text-muted'}">${s.type}</span></div>
+                        </div>
+                        <span class="source-hits font-mono font-bold">${s.hits} pkts</span>
                     </div>
-                    <span class="source-hits font-mono font-bold">${s.hits} pkts</span>
-                </div>
-            `).join('');
+                `).join('');
+            }
         }
     }
 

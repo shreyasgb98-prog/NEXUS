@@ -38,3 +38,9 @@ OLLAMA_DEFAULT_MODEL = os.getenv("NEXUS_OLLAMA_MODEL", "llama3.2")
 LLAMA_CPP_DEFAULT_URL = os.getenv("NEXUS_LLAMA_CPP_URL", "http://localhost:8080/v1/chat/completions")
 LLAMA_CPP_MODEL_PATH = os.getenv("NEXUS_LLAMA_CPP_MODEL_PATH", None)
 DEFAULT_LLM_TIMEOUT_SEC = float(os.getenv("NEXUS_LLM_TIMEOUT_SEC", "60.0"))
+
+# AI Provider Vault & multi-provider defaults
+VAULT_KEY_PATH = BASE_DIR / "database" / ".vault_key"
+GEMINI_DEFAULT_MODEL = os.getenv("NEXUS_GEMINI_MODEL", "gemini-3.8-flash")
+CLAUDE_DEFAULT_MODEL = os.getenv("NEXUS_CLAUDE_MODEL", "claude-sonnet-4-20250514")
+OPENAI_DEFAULT_MODEL = os.getenv("NEXUS_OPENAI_MODEL", "gpt-4o-mini")

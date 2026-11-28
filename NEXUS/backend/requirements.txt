@@ -7,3 +7,4 @@ scikit-learn>=1.4.0
 sentence-transformers>=2.3.0
 httpx>=0.26.0
 pytest>=8.0.0
+cryptography>=42.0.0

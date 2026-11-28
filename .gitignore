@@ -5,13 +5,19 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# SQLite Runtime Databases (created automatically via migrations)
+# SQLite Runtime Databases & Vault/Prefs (created automatically at runtime)
 NEXUS/database/*.db
 NEXUS/database/*.db-wal
 NEXUS/database/*.db-shm
 NEXUS/database/rag_index/
+NEXUS/database/.vault_key
+NEXUS/database/.ui_prefs.json
 
-# Environment & OS
+# Secrets, Keys, Environment & OS
 .env
+.env.*
+*.key
+.vault_key
+*.log
 .DS_Store
 Thumbs.db

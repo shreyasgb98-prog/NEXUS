@@ -5,7 +5,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>NEXUS AI - Defensive RF Telemetry Workstation</title>
-    <link rel="stylesheet" href="css/style.css?v=20261127i">
+    <script>
+        if (localStorage.getItem('nexus_theme') === 'light') {
+            document.documentElement.setAttribute('data-theme', 'light');
+        }
+    </script>
+    <link rel="stylesheet" href="css/style.css?v=20261128h">
     <style>
         /* Accessible Workstation Keyboard Focus */
         :focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
@@ -113,22 +118,22 @@
 
         <!-- Primary Execution Actions -->
         <div class="toolbar-group">
-            <button id="btnRunDemo" class="tool-btn tool-btn-primary" title="Trigger scripted 3-stage validation scenario">&#x25B6; Run Demo</button>
-            <button id="btnStartPause" class="tool-btn" title="Pause or resume live telemetry processing">&#x23F8; Pause</button>
-            <button id="btnResetLab" class="tool-btn tool-btn-danger" title="Purge database, baselines, and recorded incidents">&#x23F9; Reset</button>
+            <button id="btnRunDemo" class="tool-btn tool-btn-primary" title="Trigger scripted 3-stage validation scenario"><svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><polygon points="3,2 10,6 3,10" fill="currentColor"/></svg><span class="btn-label">Run Demo</span></button>
+            <button id="btnStartPause" class="tool-btn" title="Pause or resume live telemetry processing"><svg id="iconStartPause" class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><rect x="2" y="2" width="3" height="8" fill="currentColor"/><rect x="7" y="2" width="3" height="8" fill="currentColor"/></svg><span class="btn-label">Pause</span></button>
+            <button id="btnResetLab" class="tool-btn tool-btn-danger" title="Purge database, baselines, and recorded incidents"><svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><rect x="2" y="2" width="8" height="8" fill="currentColor"/></svg><span class="btn-label">Reset</span></button>
         </div>
 
         <div class="toolbar-separator"></div>
 
         <!-- Serial Connect Button (Shown when in Live Mode) -->
         <button id="btnConnectSerial" class="tool-btn tool-btn-accent" style="display: none;" title="Open Web Serial port dialog">
-            &#x1F50C; Connect Serial (115200)
+            <svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><rect x="2" y="3" width="2" height="2" fill="currentColor"/><rect x="2" y="7" width="2" height="2" fill="currentColor"/><rect x="4" y="2" width="4" height="8" fill="currentColor"/><rect x="8" y="5" width="3" height="2" fill="currentColor"/></svg><span class="btn-label">Connect Serial (115200)</span>
         </button>
 
         <!-- Hardware & AI Utilities -->
         <div class="toolbar-group">
             <button id="btnToggleAssistant" class="tool-btn" title="Toggle Ask NEXUS AI Copilot Drawer (Ctrl+K)">
-                &#x1F4AC; Ask NEXUS
+                <svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 1h10v7H6L3 10V8H1V1zm1 1v5h2v1.6L5.6 7H10V2H2z" fill="currentColor"/><rect x="3" y="4" width="2" height="1" fill="currentColor"/><rect x="6" y="4" width="3" height="1" fill="currentColor"/></svg><span class="btn-label">Ask NEXUS</span>
             </button>
             <button id="btnToggleLabMode" class="tool-btn" title="Toggle Lab Mode for synthetic injections">
                 <span class="lab-mode-dot"></span><span>Lab Mode: OFF</span>
@@ -139,8 +144,8 @@
         <!-- Replay Bar Controls (Shown when in Replay Mode) -->
         <div id="replayToolbar" class="toolbar-group replay-bar" style="display: none;">
             <input type="file" id="inputCsvReplay" style="display: none;" accept=".csv">
-            <button id="btnLoadCsv" class="tool-btn">&#x1F4C1; Load CSV</button>
-            <button id="btnReplayPlayPause" class="tool-btn">&#x25B6; Play</button>
+            <button id="btnLoadCsv" class="tool-btn"><svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 2h4l1 1h5v7H1V2zm1 2v5h8V4H2z" fill="currentColor"/></svg><span class="btn-label">Load CSV</span></button>
+            <button id="btnReplayPlayPause" class="tool-btn"><svg id="iconReplayPlayPause" class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><polygon points="3,2 10,6 3,10" fill="currentColor"/></svg><span class="btn-label">Play</span></button>
             <input type="range" id="replayScrubber" class="replay-scrubber" min="0" max="0" value="0">
             <span id="replayProgressText" class="font-mono toolbar-subtext">0 / 0</span>
         </div>
@@ -149,13 +154,13 @@
         <div class="toolbar-group">
             <span class="toolbar-label">HISTORY:</span>
             <select id="selectReloadDepth" class="tool-select font-mono" title="Number of historical windows to hydrate on reload">
-                <option value="65">Last 65 Wins</option>
+                <option value="50">Last 50 Wins</option>
                 <option value="100" selected>Last 100 Wins</option>
                 <option value="250">Last 250 Wins</option>
                 <option value="500">Last 500 Wins</option>
                 <option value="0">All Stored</option>
             </select>
-            <button id="btnReloadHistory" class="tool-btn" title="Hydrate active history from SQLite">&#x21BB;</button>
+            <button id="btnReloadHistory" class="tool-btn" title="Hydrate active history from SQLite"><svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 5a4 4 0 0 1 7-2.6V1h2v4H7V3h1.6A2.5 2.5 0 0 0 3.5 5H2zm8 2a4 4 0 0 1-7 2.6V11H1V7h4v2H3.4A2.5 2.5 0 0 0 8.5 7H10z" fill="currentColor"/></svg></button>
         </div>
 
         <div class="toolbar-separator"></div>
@@ -186,20 +191,20 @@
         <!-- Property Sheet Tab Header Strip -->
         <div class="sheet-tab-strip" role="tablist">
             <button class="sheet-tab active" data-tab="rf-matrix" role="tab" aria-selected="true" id="tabRfMatrix">
-                <span class="tab-icon">&#x229E;</span> Multi-Spectral RF Matrix
+                <svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><rect x="1" y="1" width="4" height="4" fill="currentColor"/><rect x="7" y="1" width="4" height="4" fill="currentColor"/><rect x="1" y="7" width="4" height="4" fill="currentColor"/><rect x="7" y="7" width="4" height="4" fill="currentColor"/></svg> Multi-Spectral RF Matrix
             </button>
             <button class="sheet-tab" data-tab="incidents" role="tab" aria-selected="false" id="tabIncidents">
-                <span class="tab-icon">&#x26A0;</span> Incident Triage &amp; Playbooks
+                <svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><path d="M6 1L11 10H1L6 1zm0 2.5L3 9h6L6 3.5z" fill="currentColor"/><rect x="5" y="5" width="2" height="2" fill="currentColor"/><rect x="5" y="8" width="2" height="1" fill="currentColor"/></svg> Incident Triage &amp; Playbooks
                 <span id="tabBadgeIncidents" class="tab-badge">0</span>
             </button>
             <button class="sheet-tab" data-tab="telemetry" role="tab" aria-selected="false" id="tabTelemetry">
-                <span class="tab-icon">&#x2630;</span> Telemetry Ledger
+                <svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><rect x="1" y="2" width="10" height="2" fill="currentColor"/><rect x="1" y="5" width="10" height="2" fill="currentColor"/><rect x="1" y="8" width="10" height="2" fill="currentColor"/></svg> Telemetry Ledger
             </button>
             <button class="sheet-tab" data-tab="benchmark" role="tab" aria-selected="false" id="tabBenchmark">
-                <span class="tab-icon">&#x2696;</span> Benchmark &amp; Evaluation
+                <svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><rect x="1" y="6" width="2" height="5" fill="currentColor"/><rect x="5" y="3" width="2" height="8" fill="currentColor"/><rect x="9" y="1" width="2" height="10" fill="currentColor"/></svg> Benchmark &amp; Evaluation
             </button>
             <button class="sheet-tab" data-tab="settings" role="tab" aria-selected="false" id="tabSettings">
-                <span class="tab-icon">&#x2699;</span> Settings &amp; Hardware
+                <svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 1h2v1.2l1.1.4.9-.8 1.4 1.4-.8.9.4 1.1H11v2H9.8l-.4 1.1.8.9-1.4 1.4-.9-.8-1.1.4V11H5V9.8l-1.1-.4-.9.8-1.4-1.4.8-.9-.4-1.1H1V5h1.2l.4-1.1-.8-.9 1.4-1.4.9.8L5 2.2V1zm1 3.5A1.5 1.5 0 1 0 6 7.5 1.5 1.5 0 0 0 6 4.5z" fill="currentColor"/></svg> Settings &amp; Hardware
             </button>
         </div>
 
@@ -344,6 +349,7 @@
                         <table class="workstation-table" id="incidentsTable">
                             <thead>
                                 <tr>
+                                    <th style="width: 24px;" title="Select for Ask NEXUS"></th>
                                     <th style="width: 24px;"></th>
                                     <th>Incident ID</th>
                                     <th>Status</th>
@@ -423,6 +429,7 @@
                     <button class="subnav-tab active" id="tabShowTelemetry">Live Telemetry Stream</button>
                     <button class="subnav-tab" id="tabShowAlerts">Anomaly Alerts Log</button>
                     <button class="subnav-tab" id="tabShowTrustedAps">Trusted AP Allowlist</button>
+                    <button class="subnav-tab subtab-btn" id="tabShowArchiveRange">Archive Range &amp; Export</button>
                 </div>
 
                 <!-- View A: Raw Live Telemetry Stream Table -->
@@ -445,9 +452,19 @@
                     </div>
                     <div class="ledger-pagination-bar" style="display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; background: var(--bg-panel); border-top: 1px solid var(--border-subtle); font-family: var(--font-mono); font-size: 10px;">
                         <span id="ledgerPageInfo" style="color: var(--text-muted);">Showing latest windows in memory</span>
-                        <div style="display: flex; gap: 4px;">
+                        <div style="display: flex; align-items: center; gap: 4px;">
+                            <select id="selectLedgerPageSize" class="tool-select font-mono" title="Rows per page in Telemetry Ledger">
+                                <option value="50">50 / page</option>
+                                <option value="100" selected>100 / page</option>
+                                <option value="250">250 / page</option>
+                                <option value="500">500 / page</option>
+                                <option value="0">All in 1 Page</option>
+                            </select>
+                            <button id="btnLedgerFirst" class="tool-btn" title="Jump to First Page (Newest)">|&laquo; First</button>
                             <button id="btnLedgerNewer" class="tool-btn" title="Load newer windows">&laquo; Newer</button>
+                            <span class="font-mono" style="display:inline-flex;align-items:center;gap:3px;">Page <input id="inputLedgerPageNum" type="number" min="1" value="1" class="tool-select font-mono" style="width:48px;text-align:center;padding:1px 3px;" title="Jump to page number"> / <span id="ledgerTotalPages">1</span></span>
                             <button id="btnLedgerOlder" class="tool-btn" title="Load older windows from SQLite">Older &raquo;</button>
+                            <button id="btnLedgerLast" class="tool-btn" title="Jump to Last Page (Oldest)">Last &raquo;|</button>
                             <button id="btnLedgerLatest" class="tool-btn" title="Jump back to live stream">Live Head</button>
                         </div>
                     </div>
@@ -497,6 +514,38 @@
                             <tbody id="trustedApsTableBody">
                                 <!-- Populated by incidents.js -->
                             </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- View D: Archive Range & Export -->
+                <div class="ledger-table-container" id="archiveRangeContainer" style="display: none;">
+                    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; background: var(--bg-panel); border-bottom: 1px solid var(--border-subtle); font-family: var(--font-mono); font-size: 10px;">
+                        <span>Win #</span>
+                        <input id="inputRangeStartWin" type="number" min="1" placeholder="Start" class="tool-select font-mono" style="width:70px;">
+                        <span>to</span>
+                        <input id="inputRangeEndWin" type="number" min="1" placeholder="End" class="tool-select font-mono" style="width:70px;">
+                        <span>| Time</span>
+                        <input id="inputRangeStartDt" type="datetime-local" class="tool-select font-mono">
+                        <span>to</span>
+                        <input id="inputRangeEndDt" type="datetime-local" class="tool-select font-mono">
+                        <button id="btnPullRange" class="tool-btn">Pull Windows</button>
+                        <button id="btnDownloadRangeCsv" class="tool-btn">Download Replay CSV</button>
+                        <span id="archiveRangeStatus" style="color: var(--text-muted); margin-left: auto;">Specify Window # or Date/Time range</span>
+                    </div>
+                    <div class="table-scroll-wrapper">
+                        <table class="data-table workstation-table font-mono" id="archiveRangeTable">
+                            <thead>
+                                <tr>
+                                    <th>Window ID</th>
+                                    <th>Timestamp</th>
+                                    <th>RSSI Avg</th>
+                                    <th>Z-Score Deviation</th>
+                                    <th>Deauth Rate</th>
+                                    <th>Statistical State</th>
+                                </tr>
+                            </thead>
+                            <tbody id="archiveRangeBody"></tbody>
                         </table>
                     </div>
                 </div>
@@ -679,23 +728,59 @@
                         </div>
                     </div>
 
-                    <!-- Column 3: Local LLM & RAG Engine -->
-                    <div class="workstation-groupbox">
-                        <div class="groupbox-title">Local Ollama Inference Engine</div>
+                    <!-- Column 3: AI Inference Engine & Key Vault -->
+                    <div class="workstation-groupbox" id="groupboxAiVault">
+                        <div class="groupbox-title">AI Inference Engine &amp; Key Vault</div>
                         <div class="form-row">
-                            <label for="inputLlmUrl">Ollama Endpoint URL</label>
+                            <label for="selectAiProvider">Primary AI Provider</label>
+                            <select id="selectAiProvider" class="form-input font-mono">
+                                <option value="ollama">Offline Only (Local Ollama)</option>
+                                <option value="gemini">Online: Google Gemini (Ollama Backup)</option>
+                                <option value="claude">Online: Anthropic Claude (Ollama Backup)</option>
+                                <option value="openai">Online: OpenAI GPT (Ollama Backup)</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="selectCloudModel">Active Model</label>
+                            <div style="display: flex; gap: 4px; width: 100%; align-items: center;">
+                                <select id="selectCloudModel" class="form-input font-mono" style="flex: 1;">
+                                    <option value="llama3.2">llama3.2</option>
+                                </select>
+                                <button id="btnFetchModels" type="button" class="tool-btn tool-btn-sm" style="height: 22px;" title="Fetch available models for selected provider">Fetch Models</button>
+                            </div>
+                        </div>
+                        <div class="form-row" id="customCloudModelRow" style="display: none;">
+                            <input type="text" id="inputCustomCloudModel" class="form-input font-mono" placeholder="Custom model ID (e.g. gemini-3.5-flash-lite, gemini-4-hydrogen)">
+                        </div>
+                        <div class="form-row">
+                            <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 6px;">
+                                <label for="inputApiKey">Provider API Key (Write-Only Vault)</label>
+                                <span id="apiKeyStatusBadge" class="vault-key-badge font-mono">NOT CONFIGURED</span>
+                            </div>
+                            <div style="display: flex; gap: 6px; width: 100%;">
+                                <input type="password" id="inputApiKey" class="form-input font-mono" style="flex: 1;" placeholder="Enter key to store in vault" autocomplete="new-password">
+                                <button id="btnClearApiKey" class="tool-btn tool-btn-danger" type="button" title="Clear stored key for selected provider">Clear Key</button>
+                            </div>
+                        </div>
+                        <div class="form-row">
+                            <label for="inputLlmUrl">Offline Backup: Ollama Endpoint URL</label>
                             <input type="text" id="inputLlmUrl" class="form-input font-mono" value="http://localhost:11434">
                         </div>
                         <div class="form-row">
-                            <label for="inputLlmModel">Ollama Model</label>
+                            <label for="inputLlmModel">Offline Backup: Ollama Model</label>
                             <input type="text" id="inputLlmModel" class="form-input font-mono" value="llama3.2">
                         </div>
                         <div class="form-row">
-                            <label for="inputApiKey">Inference API Key (Optional)</label>
-                            <input type="password" id="inputApiKey" class="form-input font-mono" placeholder="Bearer token">
+                            <label for="selectAssistantPermission">Assistant Action Permission</label>
+                            <select id="selectAssistantPermission" class="form-input font-mono">
+                                <option value="read_only">Read-Only Advisory</option>
+                                <option value="ask" selected>Ask Before Acting (Recommended)</option>
+                                <option value="auto">Auto-Heal Safe Actions</option>
+                            </select>
                         </div>
-                        <div class="form-row" style="margin-top: 10px;">
-                            <button id="btnTestLlmConnection" class="tool-btn" style="width: 100%;">Test Endpoint Connection</button>
+                        <div class="form-row" style="margin-top: 8px; display: flex; flex-direction: row; gap: 4px;">
+                            <button id="btnTestOnlineProvider" type="button" class="tool-btn" style="flex: 1;">Test Online Provider</button>
+                            <button id="btnTestOfflineOllama" type="button" class="tool-btn" style="flex: 1;">Test Local Ollama</button>
                         </div>
                         <div class="form-row" id="llmStatusContainer" style="margin-top: 6px; display: none;">
                             <div id="llmStatusBox" class="sunken-panel font-mono" style="padding: 4px 8px; font-size: 11px; width: 100%;">
@@ -798,6 +883,60 @@
                             <button id="btnSdDelete" class="tool-btn tool-btn-danger" title="Delete MicroSD log files on ESP32">Delete SD Logs</button>
                         </div>
                     </div>
+
+                    <!-- Column 7: Phase 2 Self-Training Adaptive ML & Calibration -->
+                    <div class="workstation-groupbox" id="groupboxAdaptiveMl">
+                        <div class="groupbox-title">Self-Training Adaptive ML &amp; Calibration</div>
+                        <div class="form-row">
+                            <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 6px;">
+                                <label>ML Baseline State</label>
+                                <span id="mlModelStateBadge" class="vault-key-badge font-mono">WARMUP (0/60)</span>
+                            </div>
+                        </div>
+                        <div class="form-row">
+                            <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 6px;">
+                                <label>Active EWMA Alpha / Z-Cutoff</label>
+                                <span id="mlActiveParamsText" class="font-mono" style="font-size: 11px; color: var(--text-primary);">0.90 / 3.50</span>
+                            </div>
+                        </div>
+                        <div class="form-row">
+                            <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 6px;">
+                                <label>Analyst FP Rate</label>
+                                <span id="mlFpRateText" class="font-mono" style="font-size: 11px; color: var(--text-primary);">0.0%</span>
+                            </div>
+                        </div>
+                        <div style="display: flex; gap: 4px; margin-top: 6px;">
+                            <button id="btnRetrainMl" type="button" class="tool-btn" style="flex: 1;">Retrain ML Baseline</button>
+                            <button id="btnAiCalibrateAudit" type="button" class="tool-btn tool-btn-primary" style="flex: 1;">Run AI Calibration Audit</button>
+                        </div>
+                        <div id="aiCalibrationPreviewBox" class="sunken-panel" style="display: none; padding: 6px 8px; margin-top: 6px; font-size: 11px;">
+                            <div class="font-mono" style="font-weight: 700; margin-bottom: 4px; color: var(--accent-sky);">AI CALIBRATION PROPOSAL <span id="propEngineText" style="font-weight: 400; color: var(--text-muted);"></span></div>
+                            <div class="font-mono" style="margin-bottom: 4px;">Proposed Alpha: <strong id="propAlphaText">--</strong> | Z-Threshold: <strong id="propZText">--</strong></div>
+                            <div id="propRationaleText" style="color: var(--text-secondary); margin-bottom: 6px; line-height: 1.35;">--</div>
+                            <div style="display: flex; gap: 4px; align-items: center;">
+                                <button id="btnApplyCalibration" type="button" class="tool-btn tool-btn-primary">Apply Proposed Tuning</button>
+                            </div>
+                        </div>
+                        <div class="form-row" style="margin-top: 8px;">
+                            <label>Calibration Audit Log</label>
+                            <div class="table-scroll-wrapper" style="max-height: 110px; border: 1px solid var(--border-subtle); width: 100%;">
+                                <table class="workstation-table font-mono">
+                                    <thead>
+                                        <tr>
+                                            <th>Time</th>
+                                            <th>Source</th>
+                                            <th>Alpha</th>
+                                            <th>Z-Cutoff</th>
+                                            <th>Rationale</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="calibrationAuditTableBody">
+                                        <tr><td colspan="5" style="text-align: center; color: var(--text-muted);">No calibration events recorded.</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </section>
@@ -846,6 +985,8 @@
             <span class="status-panel-divider">|</span>
             <span id="statusNvsWhitelist" class="status-indicator font-mono">NVS WL: 1 ACTIVE</span>
             <span class="status-panel-divider">|</span>
+            <span id="statusMlIndicator" class="status-indicator font-mono" title="Phase 2 Self-Training Adaptive ML Baseline">ML: WARMUP</span>
+            <span class="status-panel-divider">|</span>
             <button id="btnAudioToggle" class="status-btn" title="Toggle Synthetic Audio Radar Threat Chirps">SND: OFF</button>
         </div>
     </footer>
@@ -859,7 +1000,7 @@
                 <span class="drawer-icon">&#x25C8;</span>
                 <div>
                     <div class="drawer-title">ASK NEXUS COPILOT</div>
-                    <div class="drawer-subtitle font-mono">Local RAG &bull; Anomaly Forensics</div>
+                    <div class="drawer-subtitle font-mono" id="assistantEngineSubtitle">OLLAMA LOCAL &bull; Anomaly Forensics</div>
                 </div>
             </div>
             <div class="drawer-controls">
@@ -867,6 +1008,9 @@
                 <button id="btnCloseAssistant" class="tool-btn tool-btn-sm" title="Close drawer">&times;</button>
             </div>
         </div>
+
+        <!-- Active Context & Permission Strip -->
+        <div id="assistantContextBar" class="sunken-panel font-mono" style="padding: 3px 8px; font-size: 11px; border-left: none; border-right: none;">Context: Latest Telemetry</div>
 
         <!-- Suggested Queries Strip -->
         <div class="assistant-chips-container" id="assistantChips"></div>
@@ -979,14 +1123,14 @@
     </div>
 
     <!-- Core Subsystems & Application Coordinator Scripts -->
-    <script src="js/chart.js?v=20261127b"></script>
-    <script src="js/serial.js?v=20261127h"></script>
-    <script src="js/incidents.js?v=20261127l"></script>
-    <script src="js/assistant.js?v=20261127b"></script>
-    <script src="js/ops_console.js?v=20261127l"></script>
-    <script src="js/telemetry_table.js?v=20261127b"></script>
-    <script src="js/settings.js?v=20261127b"></script>
-    <script src="js/evaluation.js?v=20261127b"></script>
-    <script src="js/app.js?v=20261127l"></script>
+    <script defer src="js/chart.js?v=20261127b"></script>
+    <script defer src="js/serial.js?v=20261127h"></script>
+    <script defer src="js/incidents.js?v=20261128e"></script>
+    <script defer src="js/assistant.js?v=20261128f"></script>
+    <script defer src="js/ops_console.js?v=20261127n"></script>
+    <script defer src="js/telemetry_table.js?v=20261127n"></script>
+    <script defer src="js/settings.js?v=20261128e"></script>
+    <script defer src="js/evaluation.js?v=20261127b"></script>
+    <script defer src="js/app.js?v=20261128h"></script>
 </body>
 </html>

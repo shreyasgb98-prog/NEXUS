@@ -482,7 +482,12 @@ class IncidentManager:
                     "status": "OPEN",
                     "event_count": 1,
                     "associated_event_ids_json": [event_id],
-                    "signals_involved_json": evidence if evidence else [event_id],
+                    "signals_involved_json": evidence if evidence else {
+                        "window_id": alert_record.get("window") if alert_record.get("window") is not None else window_id,
+                        "summary": alert_record.get("summary") or summary_text or event_type,
+                        "severity": severity,
+                        "channel": alert_record.get("channel"),
+                    },
                     "target_bssid": target_bssid or target_mac,
                     "summary": summary_text,
                     "analyst_notes": f"Hardware: {hardware_profile} | Remediation: {remediation_advisory}",

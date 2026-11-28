@@ -2,7 +2,7 @@ import sqlite3
 import time
 import json
 import hashlib
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from pathlib import Path
 from .config import DB_PATH, SIM_DB_PATH, MIGRATIONS_DIR
 
@@ -263,7 +263,7 @@ def insert_telemetry_window(
     ble_count: int,
     rogue_count: int,
     nfc_count: int,
-    rssi_mean: float = -70.0,
+    rssi_mean: Optional[float] = None,
     data_source: str = "live",
     is_attack_labelled: int = 0,
     flag_fixed: int = 0,
@@ -335,6 +335,7 @@ def insert_enriched_telemetry_window(
         if isinstance(top_sources, (list, dict)):
             top_sources = json.dumps(top_sources)
 
+        raw_rssi = window_dict.get("rssi_mean") if window_dict.get("rssi_mean") is not None else window_dict.get("rssi")
         insert_telemetry_window(
             conn=conn,
             window_id=int(window_dict["window_id"]),
@@ -344,7 +345,7 @@ def insert_enriched_telemetry_window(
             ble_count=int(window_dict.get("ble_count", window_dict.get("ble", 0))),
             rogue_count=int(window_dict.get("rogue_count", window_dict.get("rogue", 0))),
             nfc_count=int(window_dict.get("nfc_count", window_dict.get("nfc", 0))),
-            rssi_mean=float(window_dict.get("rssi_mean", window_dict.get("rssi", -70.0))),
+            rssi_mean=float(raw_rssi) if raw_rssi is not None else None,
             data_source=str(window_dict.get("data_source", "live")),
             is_attack_labelled=int(window_dict.get("is_attack_labelled", 0)),
             flag_fixed=int(window_dict.get("flag_fixed", 0)),
@@ -679,7 +680,8 @@ def fetch_recent_telemetry(
     conn: Optional[sqlite3.Connection] = None,
     limit: int = 50,
     data_source: Optional[str] = None,
-    offset: int = 0
+    offset: int = 0,
+    compact: bool = False
 ) -> List[Dict[str, Any]]:
     close_on_exit = False
     if conn is None:
@@ -688,18 +690,26 @@ def fetch_recent_telemetry(
     try:
         cursor = conn.cursor()
         safe_offset = max(0, int(offset))
-        base_query = (
-            "SELECT id, epoch_ms, window_id, deauth_count, mgmt_count, ble_count, rogue_count, nfc_count, "
-            "channel, unique_bssids AS bssid_count, rssi_min, rssi_mean AS rssi_avg, rssi_max, data_source, "
-            "rssi_mean, is_attack_labelled, flag_fixed, flag_adaptive, flag_nexus, "
-            "ewma_deauth_mean, ewma_deauth_var, ewma_mgmt_mean, ewma_mgmt_var, "
-            "ewma_ble_mean, ewma_ble_var, ewma_rogue_mean, ewma_rogue_var, "
-            "z_deauth, z_mgmt, z_ble, z_rogue, "
-            "unique_bssids, top_sources_json, "
-            "attacker_mac, target_mac, attacker_rssi, deauth_reason, proximity_zone, "
-            "raw_injection_count, is_laa_randomized, hardware_profile, created_at "
-            "FROM telemetry_windows"
-        )
+        if compact:
+            base_query = (
+                "SELECT id, epoch_ms, window_id, deauth_count, mgmt_count, ble_count, rogue_count, nfc_count, "
+                "       rssi_mean AS rssi_avg, data_source, is_attack_labelled, flag_fixed, flag_adaptive, flag_nexus, "
+                "       ewma_deauth_mean, z_deauth, z_mgmt, z_ble, z_rogue "
+                "FROM telemetry_windows"
+            )
+        else:
+            base_query = (
+                "SELECT id, epoch_ms, window_id, deauth_count, mgmt_count, ble_count, rogue_count, nfc_count, "
+                "channel, unique_bssids AS bssid_count, rssi_min, rssi_mean AS rssi_avg, rssi_max, data_source, "
+                "rssi_mean, is_attack_labelled, flag_fixed, flag_adaptive, flag_nexus, "
+                "ewma_deauth_mean, ewma_deauth_var, ewma_mgmt_mean, ewma_mgmt_var, "
+                "ewma_ble_mean, ewma_ble_var, ewma_rogue_mean, ewma_rogue_var, "
+                "z_deauth, z_mgmt, z_ble, z_rogue, "
+                "unique_bssids, top_sources_json, "
+                "attacker_mac, target_mac, attacker_rssi, deauth_reason, proximity_zone, "
+                "raw_injection_count, is_laa_randomized, hardware_profile, created_at "
+                "FROM telemetry_windows"
+            )
         if data_source:
             query = f"{base_query} WHERE data_source = ? ORDER BY window_id DESC, id DESC LIMIT ? OFFSET ?;"
             params = (data_source, limit, safe_offset)
@@ -764,6 +774,38 @@ def fetch_telemetry_rolling_window(
             "ORDER BY epoch_ms ASC;",
             (start_epoch_ms, end_epoch_ms)
         )
+    return [dict(row) for row in cursor.fetchall()]
+
+def fetch_telemetry_by_window_range(
+    conn: sqlite3.Connection,
+    start_win: int,
+    end_win: int,
+    data_source: Optional[str] = None,
+    limit: int = 5000
+) -> List[Dict[str, Any]]:
+    cursor = conn.cursor()
+    safe_limit = max(1, min(int(limit), 10000))
+    columns = (
+        "id, window_id, epoch_ms, data_source, deauth_count, mgmt_count, ble_count, rogue_count, nfc_count, "
+        "rssi_mean, rssi_mean AS rssi_avg, is_attack_labelled, flag_fixed, flag_adaptive, flag_nexus, "
+        "z_deauth, z_mgmt, z_ble, z_rogue, unique_bssids, channel"
+    )
+    if data_source:
+        query = (
+            f"SELECT {columns} "
+            "FROM telemetry_windows "
+            "WHERE window_id >= ? AND window_id <= ? AND data_source = ? "
+            "ORDER BY window_id ASC LIMIT ?;"
+        )
+        cursor.execute(query, (int(start_win), int(end_win), str(data_source), safe_limit))
+    else:
+        query = (
+            f"SELECT {columns} "
+            "FROM telemetry_windows "
+            "WHERE window_id >= ? AND window_id <= ? "
+            "ORDER BY window_id ASC LIMIT ?;"
+        )
+        cursor.execute(query, (int(start_win), int(end_win), safe_limit))
     return [dict(row) for row in cursor.fetchall()]
 
 def update_window_attack_label(
@@ -1391,7 +1433,11 @@ def insert_incident(
 
         signals = incident_dict.get("signals_involved_json")
         if signals is None:
-            signals = evidence_dict if evidence_dict else incident_dict.get("associated_event_ids_json", "[]")
+            signals = evidence_dict if evidence_dict else {
+                "incident_id": inc_id,
+                "summary": incident_dict.get("summary") or title,
+                "window_id": incident_dict.get("window_id") if incident_dict.get("window_id") is not None else start_window,
+            }
         elif isinstance(signals, dict) and incident_dict.get("channel") is not None and "channel" not in signals:
             signals = {**signals, "channel": incident_dict.get("channel")}
 
@@ -2538,6 +2584,447 @@ def set_evaluation_cache(
             (cache_key, data_json, generated_epoch_ms)
         )
         conn.commit()
+    finally:
+        if close_on_exit:
+            conn.close()
+
+# -------------------------------------------------------------------------
+# Phase 1: Write-only AI Provider Vault & Admin PIN Helpers
+# -------------------------------------------------------------------------
+
+def db_get_ai_config(conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_path=DB_PATH)
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT active_provider, active_model, ollama_url, ollama_model, "
+            "       admin_pin_hash, admin_pin_salt, updated_at_ms "
+            "FROM ai_provider_config WHERE id = 1;"
+        )
+        cfg_row = cursor.fetchone()
+        if cfg_row:
+            active_provider = cfg_row["active_provider"]
+            active_model = cfg_row["active_model"]
+            ollama_url = cfg_row["ollama_url"]
+            ollama_model = cfg_row["ollama_model"]
+            admin_pin_set = bool(cfg_row["admin_pin_hash"])
+            updated_at_ms = cfg_row["updated_at_ms"]
+        else:
+            active_provider = "ollama"
+            active_model = "llama3.2"
+            ollama_url = "http://localhost:11434"
+            ollama_model = "llama3.2"
+            admin_pin_set = False
+            updated_at_ms = 0
+
+        cursor.execute(
+            "SELECT provider, masked_hint, updated_at_ms "
+            "FROM ai_provider_keys ORDER BY provider ASC;"
+        )
+        key_rows = cursor.fetchall()
+        keys_dict: Dict[str, Dict[str, Any]] = {}
+        for k in key_rows:
+            keys_dict[k["provider"]] = {
+                "configured": True,
+                "masked_hint": k["masked_hint"],
+                "updated_at_ms": k["updated_at_ms"]
+            }
+
+        return {
+            "active_provider": active_provider,
+            "active_model": active_model,
+            "ollama_url": ollama_url,
+            "ollama_model": ollama_model,
+            "admin_pin_set": admin_pin_set,
+            "updated_at_ms": updated_at_ms,
+            "keys": keys_dict
+        }
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_get_admin_auth(conn: Optional[sqlite3.Connection] = None) -> Tuple[Optional[str], Optional[str]]:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_path=DB_PATH)
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT admin_pin_hash, admin_pin_salt "
+            "FROM ai_provider_config WHERE id = 1;"
+        )
+        row = cursor.fetchone()
+        if not row:
+            return None, None
+        return row["admin_pin_hash"], row["admin_pin_salt"]
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_set_admin_pin(
+    pin_hash: str,
+    pin_salt: str,
+    updated_at_ms: int,
+    conn: Optional[sqlite3.Connection] = None
+) -> None:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_path=DB_PATH)
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO ai_provider_config (id, admin_pin_hash, admin_pin_salt, updated_at_ms) "
+            "VALUES (1, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            "  admin_pin_hash = excluded.admin_pin_hash, "
+            "  admin_pin_salt = excluded.admin_pin_salt, "
+            "  updated_at_ms = excluded.updated_at_ms;",
+            (pin_hash, pin_salt, updated_at_ms)
+        )
+        conn.commit()
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_update_ai_config(
+    active_provider: str,
+    active_model: str,
+    ollama_url: str,
+    ollama_model: str,
+    updated_at_ms: int,
+    conn: Optional[sqlite3.Connection] = None
+) -> None:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_path=DB_PATH)
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO ai_provider_config (id, active_provider, active_model, ollama_url, ollama_model, updated_at_ms) "
+            "VALUES (1, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            "  active_provider = excluded.active_provider, "
+            "  active_model = excluded.active_model, "
+            "  ollama_url = excluded.ollama_url, "
+            "  ollama_model = excluded.ollama_model, "
+            "  updated_at_ms = excluded.updated_at_ms;",
+            (active_provider, active_model, ollama_url, ollama_model, updated_at_ms)
+        )
+        conn.commit()
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_upsert_ai_key(
+    provider: str,
+    encrypted_key: str,
+    masked_hint: str,
+    updated_at_ms: int,
+    conn: Optional[sqlite3.Connection] = None
+) -> None:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_path=DB_PATH)
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO ai_provider_keys (provider, encrypted_key, masked_hint, updated_at_ms) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(provider) DO UPDATE SET "
+            "  encrypted_key = excluded.encrypted_key, "
+            "  masked_hint = excluded.masked_hint, "
+            "  updated_at_ms = excluded.updated_at_ms;",
+            (provider, encrypted_key, masked_hint, updated_at_ms)
+        )
+        conn.commit()
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_delete_ai_key(
+    provider: str,
+    conn: Optional[sqlite3.Connection] = None
+) -> None:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_path=DB_PATH)
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "DELETE FROM ai_provider_keys WHERE provider = ?;",
+            (provider,)
+        )
+        conn.commit()
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_get_encrypted_ai_key(
+    provider: str,
+    conn: Optional[sqlite3.Connection] = None
+) -> Optional[str]:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_path=DB_PATH)
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT encrypted_key FROM ai_provider_keys WHERE provider = ?;",
+            (provider,)
+        )
+        row = cursor.fetchone()
+        if not row:
+            return None
+        return row["encrypted_key"]
+    finally:
+        if close_on_exit:
+            conn.close()
+
+# -------------------------------------------------------------------------
+# Phase 2: Adaptive ML Parameters, Calibration Audit Log, & Training Ingest
+# -------------------------------------------------------------------------
+
+def db_get_adaptive_params(
+    mode: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None
+) -> Dict[str, Any]:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_mode=mode or "live")
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT ewma_alpha, z_threshold, ml_enabled, ml_weight, ml_contamination, "
+            "       ml_sample_count, last_trained_at_ms, last_calibration_source, "
+            "       last_calibration_reason, updated_at_ms "
+            "FROM adaptive_model_params WHERE id = 1;"
+        )
+        row = cursor.fetchone()
+        if not row:
+            return {
+                "ewma_alpha": 0.9,
+                "z_threshold": 3.5,
+                "ml_enabled": 1,
+                "ml_weight": 0.35,
+                "ml_contamination": 0.03,
+                "ml_sample_count": 0,
+                "last_trained_at_ms": 0,
+                "last_calibration_source": "default",
+                "last_calibration_reason": "",
+                "updated_at_ms": 0,
+            }
+        return {
+            "ewma_alpha": float(row["ewma_alpha"]),
+            "z_threshold": float(row["z_threshold"]),
+            "ml_enabled": int(row["ml_enabled"]),
+            "ml_weight": float(row["ml_weight"]),
+            "ml_contamination": float(row["ml_contamination"]),
+            "ml_sample_count": int(row["ml_sample_count"]),
+            "last_trained_at_ms": int(row["last_trained_at_ms"]),
+            "last_calibration_source": str(row["last_calibration_source"]),
+            "last_calibration_reason": str(row["last_calibration_reason"]),
+            "updated_at_ms": int(row["updated_at_ms"]),
+        }
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_save_adaptive_params(
+    params: Dict[str, Any],
+    mode: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None
+) -> None:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_mode=mode or "live")
+        close_on_exit = True
+    try:
+        now_ms = int(time.time() * 1000)
+        ewma_alpha = float(params.get("ewma_alpha", 0.9))
+        z_threshold = float(params.get("z_threshold", 3.5))
+        ml_enabled = int(bool(params.get("ml_enabled", 1)))
+        ml_weight = float(params.get("ml_weight", 0.35))
+        ml_contamination = float(params.get("ml_contamination", 0.03))
+        ml_sample_count = int(params.get("ml_sample_count", 0))
+        last_trained_at_ms = int(params.get("last_trained_at_ms", 0))
+        last_calibration_source = str(params.get("last_calibration_source", "default"))
+        last_calibration_reason = str(params.get("last_calibration_reason", ""))
+        updated_at_ms = int(params.get("updated_at_ms", now_ms))
+
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO adaptive_model_params ("
+            "  id, ewma_alpha, z_threshold, ml_enabled, ml_weight, ml_contamination, "
+            "  ml_sample_count, last_trained_at_ms, last_calibration_source, "
+            "  last_calibration_reason, updated_at_ms"
+            ") VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            "  ewma_alpha = excluded.ewma_alpha, "
+            "  z_threshold = excluded.z_threshold, "
+            "  ml_enabled = excluded.ml_enabled, "
+            "  ml_weight = excluded.ml_weight, "
+            "  ml_contamination = excluded.ml_contamination, "
+            "  ml_sample_count = excluded.ml_sample_count, "
+            "  last_trained_at_ms = excluded.last_trained_at_ms, "
+            "  last_calibration_source = excluded.last_calibration_source, "
+            "  last_calibration_reason = excluded.last_calibration_reason, "
+            "  updated_at_ms = excluded.updated_at_ms;",
+            (
+                ewma_alpha, z_threshold, ml_enabled, ml_weight, ml_contamination,
+                ml_sample_count, last_trained_at_ms, last_calibration_source,
+                last_calibration_reason, updated_at_ms
+            )
+        )
+        conn.commit()
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_insert_calibration_log(
+    source: str,
+    prev_alpha: float,
+    new_alpha: float,
+    prev_z: float,
+    new_z: float,
+    fp_rate: float,
+    sample_count: int,
+    rationale: str,
+    created_at_ms: int,
+    mode: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None
+) -> None:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_mode=mode or "live")
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO calibration_audit_log ("
+            "  source, prev_alpha, new_alpha, prev_z, new_z, fp_rate, "
+            "  sample_count, rationale, created_at_ms"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            (
+                source, prev_alpha, new_alpha, prev_z, new_z, fp_rate,
+                sample_count, rationale, created_at_ms
+            )
+        )
+        conn.commit()
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_list_calibration_logs(
+    limit: int = 20,
+    mode: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None
+) -> List[Dict[str, Any]]:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_mode=mode or "live")
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        safe_limit = max(1, min(limit, 500))
+        cursor.execute(
+            "SELECT id, source, prev_alpha, new_alpha, prev_z, new_z, fp_rate, "
+            "       sample_count, rationale, created_at_ms "
+            "FROM calibration_audit_log "
+            "ORDER BY created_at_ms DESC, id DESC "
+            "LIMIT ?;",
+            (safe_limit,)
+        )
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_fetch_clean_training_windows(
+    limit: int = 500,
+    mode: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None
+) -> List[Dict[str, Any]]:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_mode=mode or "live")
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        safe_limit = max(1, min(limit, 2000))
+        query = (
+            "SELECT tw.window_id, tw.epoch_ms, tw.deauth_count, tw.mgmt_count, "
+            "       tw.ble_count, tw.rogue_count, tw.rssi_mean, tw.unique_bssids, tw.channel "
+            "FROM telemetry_windows tw "
+            "WHERE (tw.is_attack_labelled IS NULL OR tw.is_attack_labelled = 0) "
+            "  AND NOT EXISTS ( "
+            "      SELECT 1 "
+            "      FROM alert_events ae "
+            "      JOIN incidents inc ON ( "
+            "          ( "
+            "              inc.associated_event_ids_json IS NOT NULL "
+            "              AND ( "
+            "                  (json_valid(inc.associated_event_ids_json) = 1 AND ae.event_id IN (SELECT value FROM json_each(inc.associated_event_ids_json))) "
+            "                  OR (json_valid(inc.associated_event_ids_json) = 0 AND inc.associated_event_ids_json LIKE '%' || ae.event_id || '%') "
+            "              ) "
+            "          ) "
+            "          OR (inc.start_window > 0 AND ae.window_id >= inc.start_window AND ae.window_id <= inc.last_window) "
+            "      ) "
+            "      WHERE ae.window_id = tw.window_id "
+            "        AND UPPER(inc.status) IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED') "
+            "  ) "
+            "ORDER BY tw.window_id DESC "
+            "LIMIT ?;"
+        )
+        cursor.execute(query, (safe_limit,))
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        if close_on_exit:
+            conn.close()
+
+def db_count_clean_training_windows(
+    mode: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None
+) -> int:
+    close_on_exit = False
+    if conn is None:
+        conn = get_connection(db_mode=mode or "live")
+        close_on_exit = True
+    try:
+        cursor = conn.cursor()
+        query = (
+            "SELECT COUNT(tw.id) "
+            "FROM telemetry_windows tw "
+            "WHERE (tw.is_attack_labelled IS NULL OR tw.is_attack_labelled = 0) "
+            "  AND NOT EXISTS ( "
+            "      SELECT 1 "
+            "      FROM alert_events ae "
+            "      JOIN incidents inc ON ( "
+            "          ( "
+            "              inc.associated_event_ids_json IS NOT NULL "
+            "              AND ( "
+            "                  (json_valid(inc.associated_event_ids_json) = 1 AND ae.event_id IN (SELECT value FROM json_each(inc.associated_event_ids_json))) "
+            "                  OR (json_valid(inc.associated_event_ids_json) = 0 AND inc.associated_event_ids_json LIKE '%' || ae.event_id || '%') "
+            "              ) "
+            "          ) "
+            "          OR (inc.start_window > 0 AND ae.window_id >= inc.start_window AND ae.window_id <= inc.last_window) "
+            "      ) "
+            "      WHERE ae.window_id = tw.window_id "
+            "        AND UPPER(inc.status) IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED') "
+            "  );"
+        )
+        cursor.execute(query)
+        row = cursor.fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
     finally:
         if close_on_exit:
             conn.close()

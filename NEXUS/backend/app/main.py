@@ -6,6 +6,7 @@ import logging
 import time
 import struct
 import asyncio
+from pathlib import Path
 import httpx
 from contextlib import asynccontextmanager
 from typing import List, Dict, Any, Optional
@@ -13,17 +14,21 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Quer
 from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
 from .config import (
     BASE_DIR,
     DB_PATH,
+    SIM_DB_PATH,
     FRONTEND_DIR,
     WARMUP_WINDOWS,
     FIXED_DEAUTH_THRESHOLD,
     EWMA_ALPHA,
     Z_SCORE_THRESHOLD
 )
+
+UI_PREFS_PATH = Path(DB_PATH).parent / ".ui_prefs.json"
 
 logger = logging.getLogger("nexus.api")
 from .database import (
@@ -38,6 +43,7 @@ from .database import (
     fetch_recent_telemetry,
     count_telemetry_windows,
     fetch_telemetry_rolling_window,
+    fetch_telemetry_by_window_range,
     fetch_all_telemetry,
     update_window_attack_label,
     update_window_range_attack_label,
@@ -73,7 +79,27 @@ from .database import (
     fetch_hardware_whitelist,
     batch_update_incident_status,
     update_incident_remediation,
-    fetch_incident_by_id
+    fetch_incident_by_id,
+    db_get_ai_config,
+    db_update_ai_config,
+    db_upsert_ai_key,
+    db_delete_ai_key,
+    db_get_adaptive_params,
+    db_save_adaptive_params,
+    db_insert_calibration_log,
+    db_list_calibration_logs,
+    db_fetch_clean_training_windows,
+    db_count_clean_training_windows
+)
+from .ai_vault import encrypt_api_key, mask_api_key
+from .adaptive_ml import (
+    AdaptiveRFModel,
+    MIN_ML_SAMPLES,
+    ALPHA_MIN,
+    ALPHA_MAX,
+    Z_MIN,
+    Z_MAX,
+    run_feedback_tuner,
 )
 from .baseline_model import AdaptiveBaselineEngine
 from .correlation_engine import CorrelationEngine
@@ -81,7 +107,7 @@ from .evidence_builder import EvidenceBuilder
 from .serial_reader import SerialManager
 from .metrics_evaluator import compute_detector_metrics, compute_threshold_sweep, compute_ablation_analysis
 from .incident_manager import IncidentManager, map_reason_code_to_signature, categorize_rssi_proximity
-from .assistant import AskNexusAssistant
+from .assistant import AskNexusAssistant, ALLOWED_SAFE_ACTIONS, execute_safe_action
 from .replay_engine import CSVReplayEngine
 
 API_KEY = os.getenv("NEXUS_API_KEY", "nexus-local-dev-token")
@@ -122,9 +148,23 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+@app.middleware("http")
+async def static_asset_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    if request.method == "GET":
+        path = request.url.path
+        if path.startswith("/js/") or path.startswith("/css/"):
+            response.headers.setdefault("Cache-Control", "public, max-age=3600")
+        elif path in ("/", "/index.html"):
+            response.headers.setdefault("Cache-Control", "no-cache")
+    return response
 
 try:
-    apply_migrations()
+    apply_migrations(DB_PATH)
+    apply_migrations(SIM_DB_PATH)
 except Exception as exc:
     logger.warning("Database migration failed at startup: %s", exc)
 
@@ -139,16 +179,27 @@ except Exception as exc:
     assistant_engine = None
 replay_engine = CSVReplayEngine()
 
-# Initialize trusted AP allowlist cache in correlation engine
+# Initialize trusted AP allowlist cache and persisted adaptive ML params
 _init_conn = None
 try:
     _init_conn = get_connection()
     correlation_engine.set_trusted_aps(get_trusted_aps_map(_init_conn))
+    _saved_params = db_get_adaptive_params(mode="live", conn=_init_conn)
+    baseline_engine.update_parameters(
+        alpha=_saved_params["ewma_alpha"],
+        z_threshold=_saved_params["z_threshold"],
+    )
 except Exception as exc:
-    logger.warning("Trusted AP allowlist initialization failed: %s", exc)
+    logger.warning("Startup DB/adaptive params initialization failed: %s", exc)
 finally:
     if _init_conn is not None:
         _init_conn.close()
+
+ml_models: Dict[str, AdaptiveRFModel] = {
+    "live": AdaptiveRFModel(),
+    "sim": AdaptiveRFModel(),
+}
+_ml_clean_counter: Dict[str, int] = {"live": 0, "sim": 0}
 
 @app.get("/api/health")
 def get_health():
@@ -202,9 +253,9 @@ class WindowIngestPayload(BaseModel):
     channel: Optional[int] = None
     bssid_cnt: Optional[int] = 0
     unique_bssids: Optional[int] = None
-    rssi: Optional[float] = -70.0
+    rssi: Optional[float] = None
     rssi_min: Optional[float] = -90.0
-    rssi_avg: Optional[float] = -70.0
+    rssi_avg: Optional[float] = None
     rssi_max: Optional[float] = -30.0
     top: Optional[List[Dict[str, Any]]] = None
     top_sources: Optional[List[Dict[str, Any]]] = None
@@ -243,6 +294,9 @@ class BatchStatusUpdate(BaseModel):
 
 BatchIncidentStatusPayload = BatchStatusUpdate
 
+class UiPrefsPayload(BaseModel):
+    theme: str
+
 class TrustedApPayload(BaseModel):
     bssid: str
     ssid: str
@@ -272,12 +326,31 @@ class AssistantChatPayload(BaseModel):
     history: Optional[List[Dict[str, str]]] = None
     ollama_url: Optional[str] = None
     model: Optional[str] = None
+    provider: Optional[str] = None
+    selected_incident_id: Optional[str] = None
+    selected_incident_ids: Optional[List[str]] = None
+    mode: Optional[str] = None
+    action_permission: Optional[str] = "ask"
+
+class SafeActionPayload(BaseModel):
+    action: str
+    params: Dict[str, Any] = {}
+    mode: Optional[str] = None
 
 class EndpointTestPayload(BaseModel):
+    provider: Optional[str] = "ollama"
     base_url: Optional[str] = None
     endpoint_url: Optional[str] = None
     model: Optional[str] = None
     api_key: Optional[str] = None
+
+class AssistantConfigPayload(BaseModel):
+    active_provider: Optional[str] = None
+    active_model: Optional[str] = None
+    ollama_url: Optional[str] = None
+    ollama_model: Optional[str] = None
+    api_key: Optional[str] = None
+    clear_key_provider: Optional[str] = None
 
 AssistantTestEndpointPayload = EndpointTestPayload
 
@@ -343,6 +416,19 @@ def process_telemetry_window(payload_dict: Dict[str, Any], data_source: str = "l
     # 2. Correlate across multi-signal history and determine fire state
     correlated_event = correlation_engine.process(evaluated, raw_payload=payload_dict)
 
+    # 2b. Score window with per-mode IsolationForest ML engine
+    db_mode_key = resolve_db_mode(data_source=source)
+    ml_model = ml_models[db_mode_key]
+    ml_res = ml_model.score_window(payload_dict)
+    evaluated["ml_ready"] = ml_res["ml_ready"]
+    evaluated["ml_anomaly"] = ml_res["ml_anomaly"]
+    evaluated["ml_score"] = ml_res["ml_score"]
+
+    if evaluated["warmed_up"] and ml_res["ml_anomaly"] and ml_res["ml_score"] >= 0.72 and correlated_event:
+        correlated_event["confidence"] = min(0.99, round(float(correlated_event["confidence"]) + 0.08, 4))
+        if isinstance(correlated_event.get("evidence"), dict):
+            correlated_event["evidence"]["ml_score"] = ml_res["ml_score"]
+
     # 3. Parallel detector evaluation
     if evaluated["warmed_up"]:
         flag_fixed = 1 if payload_dict.get("deauth", 0) >= FIXED_DEAUTH_THRESHOLD else 0
@@ -362,7 +448,8 @@ def process_telemetry_window(payload_dict: Dict[str, Any], data_source: str = "l
         mgmt_cnt = int(payload_dict.get("mgmt", 0))
         ble_cnt = int(payload_dict.get("ble", 0))
         rogue_cnt = int(payload_dict.get("rogue", 0))
-        rssi_mean_val = float(payload_dict.get("rssi_avg", payload_dict.get("rssi", -70.0)) or -70.0)
+        raw_rssi = payload_dict.get("rssi_avg") if payload_dict.get("rssi_avg") is not None else payload_dict.get("rssi")
+        rssi_mean_val = float(raw_rssi) if raw_rssi is not None else None
         rssi_min_val = float(payload_dict.get("rssi_min", -90.0) or -90.0)
         rssi_max_val = float(payload_dict.get("rssi_max", -30.0) or -30.0)
         channel_val = int(payload_dict.get("ch", payload_dict.get("channel", 1)) or 1)
@@ -503,6 +590,17 @@ def process_telemetry_window(payload_dict: Dict[str, Any], data_source: str = "l
             new_alert_record["incident_id"] = incident_info.get("incident_id")
         else:
             incident_info = None
+
+        if is_attack_labelled == 0 and flag_nexus == 0 and flag_adaptive == 0:
+            _ml_clean_counter[db_mode_key] = _ml_clean_counter.get(db_mode_key, 0) + 1
+            if _ml_clean_counter[db_mode_key] % 50 == 0:
+                clean_rows = db_fetch_clean_training_windows(limit=500, mode=db_mode_key, conn=conn)
+                fit_res = ml_model.fit_clean_windows(clean_rows)
+                if fit_res.get("trained"):
+                    cur_p = db_get_adaptive_params(mode=db_mode_key, conn=conn)
+                    cur_p["ml_sample_count"] = fit_res["sample_count"]
+                    cur_p["last_trained_at_ms"] = fit_res["last_trained_at_ms"]
+                    db_save_adaptive_params(cur_p, mode=db_mode_key, conn=conn)
 
     finally:
         conn.close()
@@ -647,6 +745,69 @@ def get_telemetry_rolling(start_epoch_ms: int, end_epoch_ms: int, data_source: O
         conn.close()
     return rows
 
+@app.get("/api/telemetry/range")
+def get_telemetry_range(
+    response: Response,
+    mode: Optional[str] = "simulation",
+    start_win: Optional[int] = None,
+    end_win: Optional[int] = None,
+    start_epoch_ms: Optional[int] = None,
+    end_epoch_ms: Optional[int] = None,
+    data_source: Optional[str] = None,
+    limit: int = 5000,
+    format: str = "json"
+):
+    conn = get_connection(db_mode=resolve_db_mode(data_source, mode))
+    try:
+        if start_win is not None and end_win is not None:
+            rows = fetch_telemetry_by_window_range(conn, start_win, end_win, data_source=data_source, limit=limit)
+        elif start_epoch_ms is not None and end_epoch_ms is not None:
+            rows = fetch_telemetry_rolling_window(conn, start_epoch_ms, end_epoch_ms, data_source=data_source)
+        else:
+            raise HTTPException(status_code=400, detail="Provide either start_win/end_win or start_epoch_ms/end_epoch_ms.")
+    finally:
+        conn.close()
+
+    if format and format.lower() == "csv":
+        csv_buf = io.StringIO()
+        writer = csv.writer(csv_buf)
+        writer.writerow([
+            "window_id", "epoch_ms", "deauth", "mgmt", "ble", "rogue",
+            "nfc", "rssi", "is_attack_labelled", "z_deauth", "flag_nexus", "data_source"
+        ])
+        for row in rows:
+            deauth_val = row.get("deauth") if "deauth" in row else row.get("deauth_count", 0)
+            mgmt_val = row.get("mgmt") if "mgmt" in row else row.get("mgmt_count", 0)
+            ble_val = row.get("ble") if "ble" in row else row.get("ble_count", 0)
+            rogue_val = row.get("rogue") if "rogue" in row else row.get("rogue_count", 0)
+            nfc_val = row.get("nfc") if "nfc" in row else row.get("nfc_count", 0)
+            rssi_val = row.get("rssi") if row.get("rssi") is not None else row.get("rssi_mean")
+            if rssi_val is None:
+                rssi_val = ""
+            writer.writerow([
+                row.get("window_id", ""),
+                row.get("epoch_ms", ""),
+                deauth_val,
+                mgmt_val,
+                ble_val,
+                rogue_val,
+                nfc_val,
+                rssi_val,
+                row.get("is_attack_labelled", 0),
+                row.get("z_deauth", 0.0),
+                row.get("flag_nexus", 0),
+                row.get("data_source") or mode or "simulation"
+            ])
+        filename_mode = mode or "sim"
+        return Response(
+            content=csv_buf.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="nexus_range_{filename_mode}.csv"'}
+        )
+
+    response.headers["X-Total-Count"] = str(len(rows))
+    return rows
+
 @app.get("/api/telemetry/recent")
 def get_telemetry_recent(
     response: Response,
@@ -655,7 +816,8 @@ def get_telemetry_recent(
     start_epoch_ms: Optional[int] = None,
     end_epoch_ms: Optional[int] = None,
     data_source: Optional[str] = None,
-    mode: Optional[str] = "live"
+    mode: Optional[str] = "live",
+    compact: int = 0
 ):
     conn = get_connection(db_mode=resolve_db_mode(data_source, mode))
     try:
@@ -669,7 +831,8 @@ def get_telemetry_recent(
                 conn,
                 limit=resolved_limit,
                 data_source=data_source,
-                offset=offset
+                offset=offset,
+                compact=(compact == 1)
             )
             rows.reverse()
         return rows
@@ -763,6 +926,35 @@ def get_settings():
         "status": "current",
         "current_settings": baseline_engine.get_parameters()
     }
+
+@app.get("/api/ui-prefs")
+def get_ui_prefs():
+    try:
+        if UI_PREFS_PATH.is_file():
+            with open(UI_PREFS_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                theme = data.get("theme")
+                return {"theme": "light" if theme == "light" else "dark"}
+    except Exception as exc:
+        logger.warning("Failed to read UI preferences from %s: %s", UI_PREFS_PATH, exc)
+    return {"theme": "dark"}
+
+@app.post("/api/ui-prefs")
+def update_ui_prefs(payload: UiPrefsPayload):
+    raw_theme = str(payload.theme).strip().lower() if payload.theme else ""
+    normalized = "light" if raw_theme == "light" else "dark"
+    try:
+        UI_PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = UI_PREFS_PATH.with_suffix(".tmp")
+        with open(temp_path, "w", encoding="utf-8") as f:
+            json.dump({"theme": normalized}, f)
+        temp_path.replace(UI_PREFS_PATH)
+    except Exception as exc:
+        logger.warning("Atomic UI prefs write failed, using direct write: %s", exc)
+        with open(UI_PREFS_PATH, "w", encoding="utf-8") as f:
+            json.dump({"theme": normalized}, f)
+    return {"status": "saved", "theme": normalized}
 
 @app.get("/api/telemetry/scan-plan")
 def get_adaptive_scan_plan():
@@ -1089,7 +1281,7 @@ def export_telemetry(
             w.get("ble_count", 0),
             w.get("rogue_count", 0),
             w.get("nfc_count", 0),
-            w.get("rssi_mean", -70.0),
+            "" if w.get("rssi_mean") is None else w.get("rssi_mean"),
             w.get("is_attack_labelled", 0),
             w.get("flag_fixed", 0),
             w.get("flag_adaptive", 0),
@@ -1177,7 +1369,9 @@ def change_incident_status(incident_id: str, payload: IncidentStatusPayload, mod
     finally:
         conn.close()
 
+    used_sim_fallback = False
     if not success and mode is None:
+        used_sim_fallback = True
         sim_conn = get_connection(db_mode="simulation")
         try:
             success = incident_manager.update_status(
@@ -1192,6 +1386,21 @@ def change_incident_status(incident_id: str, payload: IncidentStatusPayload, mod
 
     if not success:
         raise HTTPException(status_code=404, detail="Incident not found or update failed.")
+
+    if payload.status.strip().upper() in ("FALSE_POSITIVE", "RESOLVED"):
+        owner_mode = "sim" if (target_mode == "sim" or used_sim_fallback) else "live"
+        try:
+            run_feedback_tuner(baseline_engine, mode=owner_mode)
+            clean_rows = db_fetch_clean_training_windows(limit=500, mode=owner_mode)
+            fit_res = ml_models[owner_mode].fit_clean_windows(clean_rows)
+            if fit_res.get("trained"):
+                p = db_get_adaptive_params(mode=owner_mode)
+                p["ml_sample_count"] = fit_res["sample_count"]
+                p["last_trained_at_ms"] = fit_res["last_trained_at_ms"]
+                db_save_adaptive_params(p, mode=owner_mode)
+        except Exception as exc:
+            logger.warning("Feedback tuner / ML retrain failed: %s", exc)
+
     return {"incident_id": incident_id, "status": payload.status.upper(), "updated": True}
 
 @app.get("/api/incidents/{incident_id}")
@@ -1496,6 +1705,69 @@ def download_incident_pcap(incident_id: str, mode: Optional[str] = None):
         headers={"Content-Disposition": f"attachment; filename=incident_{incident_id}.pcap"}
     )
 
+@app.get("/api/assistant/config")
+def get_assistant_config():
+    conn = get_connection(db_mode="live")
+    try:
+        cfg = db_get_ai_config(conn=conn)
+        cfg["admin_pin_set"] = False
+        return cfg
+    finally:
+        conn.close()
+
+@app.post("/api/assistant/config")
+def update_assistant_config(payload: AssistantConfigPayload):
+    conn = get_connection(db_mode="live")
+    try:
+        current = db_get_ai_config(conn=conn)
+        now_ms = int(time.time() * 1000)
+
+        new_key = (payload.api_key or "").strip()
+        clear_prov = (payload.clear_key_provider or "").strip().lower()
+        next_provider = (payload.active_provider or current["active_provider"]).strip().lower()
+        next_model = (payload.active_model or current["active_model"]).strip()
+        next_ollama_url = (payload.ollama_url or current["ollama_url"]).strip()
+        next_ollama_model = (payload.ollama_model or current["ollama_model"]).strip()
+
+        db_update_ai_config(
+            active_provider=next_provider,
+            active_model=next_model,
+            ollama_url=next_ollama_url,
+            ollama_model=next_ollama_model,
+            updated_at_ms=now_ms,
+            conn=conn
+        )
+
+        if clear_prov:
+            db_delete_ai_key(clear_prov, conn=conn)
+
+        if new_key:
+            if next_provider not in ("gemini", "claude", "openai"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="API keys can only be stored for 'gemini', 'claude', or 'openai'."
+                )
+            encrypted = encrypt_api_key(new_key)
+            hint = mask_api_key(new_key)
+            db_upsert_ai_key(next_provider, encrypted, hint, now_ms, conn=conn)
+
+        cfg = db_get_ai_config(conn=conn)
+        cfg["admin_pin_set"] = False
+        return cfg
+    finally:
+        conn.close()
+
+def _dispatch_safe_action(action: str, params: Dict[str, Any], mode: Optional[str] = None) -> Dict[str, Any]:
+    return execute_safe_action(
+        action=action,
+        params=params,
+        mode=mode,
+        baseline_engine=baseline_engine,
+        serial_manager=serial_manager,
+        ml_models=ml_models,
+        incident_manager=incident_manager,
+    )
+
 @app.post("/api/assistant/chat")
 async def assistant_chat_endpoint(payload: AssistantChatPayload):
     async def token_generator():
@@ -1503,15 +1775,186 @@ async def assistant_chat_endpoint(payload: AssistantChatPayload):
             message=payload.message,
             history=payload.history,
             ollama_url=payload.ollama_url,
-            model=payload.model
+            model=payload.model,
+            provider=payload.provider,
+            selected_incident_id=payload.selected_incident_id,
+            selected_incident_ids=payload.selected_incident_ids,
+            mode=payload.mode,
+            action_permission=payload.action_permission or "ask",
+            action_executor=_dispatch_safe_action,
         ):
             yield token
 
     return StreamingResponse(token_generator(), media_type="text/plain")
 
+@app.post("/api/assistant/execute-action")
+def assistant_execute_action(payload: SafeActionPayload):
+    if payload.action not in ALLOWED_SAFE_ACTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Action '{payload.action}' is not in ALLOWED_SAFE_ACTIONS."
+        )
+    try:
+        return _dispatch_safe_action(payload.action, payload.params, payload.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/api/assistant/test")
+async def assistant_test_provider(payload: EndpointTestPayload):
+    return await assistant_engine.test_provider_connection(
+        provider=payload.provider or "ollama",
+        model=payload.model,
+        api_key=payload.api_key,
+        ollama_url=payload.base_url or payload.endpoint_url
+    )
+
+@app.get("/api/assistant/models")
+async def assistant_list_models(provider: Optional[str] = None, ollama_url: Optional[str] = None):
+    return await assistant_engine.list_provider_models(provider=provider, ollama_url=ollama_url)
+
+class CalibrateAIPayload(BaseModel):
+    apply: bool = False
+    recommended_alpha: Optional[float] = None
+    recommended_z_threshold: Optional[float] = None
+    rationale: Optional[str] = None
+
+def _build_ml_status(db_mode_key: str) -> Dict[str, Any]:
+    conn = get_connection(db_mode=db_mode_key)
+    try:
+        params = db_get_adaptive_params(mode=db_mode_key, conn=conn)
+        fp_stats = fetch_false_positive_stats(conn=conn)
+        clean_count = db_count_clean_training_windows(mode=db_mode_key, conn=conn)
+        audit_log = db_list_calibration_logs(limit=15, mode=db_mode_key, conn=conn)
+        model_obj = ml_models[db_mode_key]
+        return {
+            "mode": db_mode_key,
+            "ml_ready": model_obj.ml_ready,
+            "sample_count": max(model_obj.sample_count, clean_count),
+            "min_samples": MIN_ML_SAMPLES,
+            "ewma_alpha": params["ewma_alpha"],
+            "z_threshold": params["z_threshold"],
+            "fp_stats": fp_stats,
+            "last_trained_at_ms": model_obj.last_trained_at_ms or params["last_trained_at_ms"],
+            "last_calibration_source": params["last_calibration_source"],
+            "last_calibration_reason": params["last_calibration_reason"],
+            "audit_log": audit_log,
+        }
+    finally:
+        conn.close()
+
+@app.get("/api/ml/status")
+def get_ml_status(mode: Optional[str] = None):
+    db_mode_key = resolve_db_mode(mode_param=mode)
+    return _build_ml_status(db_mode_key)
+
+@app.post("/api/ml/retrain")
+def retrain_ml_model(mode: Optional[str] = None):
+    db_mode_key = resolve_db_mode(mode_param=mode)
+    conn = get_connection(db_mode=db_mode_key)
+    try:
+        params = db_get_adaptive_params(mode=db_mode_key, conn=conn)
+        clean_rows = db_fetch_clean_training_windows(limit=500, mode=db_mode_key, conn=conn)
+        fit_res = ml_models[db_mode_key].fit_clean_windows(
+            clean_rows,
+            contamination=float(params.get("ml_contamination", 0.03)),
+        )
+        if fit_res.get("trained"):
+            now_ms = int(time.time() * 1000)
+            params["ml_sample_count"] = fit_res["sample_count"]
+            params["last_trained_at_ms"] = fit_res["last_trained_at_ms"]
+            params["last_calibration_source"] = "ml_retrain"
+            params["last_calibration_reason"] = f"Retrained IsolationForest on {fit_res['sample_count']} clean windows."
+            params["updated_at_ms"] = now_ms
+            db_save_adaptive_params(params, mode=db_mode_key, conn=conn)
+            fp_stats = fetch_false_positive_stats(conn=conn)
+            db_insert_calibration_log(
+                source="ml_retrain",
+                prev_alpha=params["ewma_alpha"],
+                new_alpha=params["ewma_alpha"],
+                prev_z=params["z_threshold"],
+                new_z=params["z_threshold"],
+                fp_rate=float(fp_stats.get("false_positive_rate", 0.0)),
+                sample_count=fit_res["sample_count"],
+                rationale=params["last_calibration_reason"],
+                created_at_ms=now_ms,
+                mode=db_mode_key,
+                conn=conn,
+            )
+    finally:
+        conn.close()
+    status = _build_ml_status(db_mode_key)
+    status["retrain_result"] = fit_res
+    return status
+
+@app.post("/api/ml/calibrate-ai")
+async def calibrate_ai_endpoint(payload: CalibrateAIPayload, mode: Optional[str] = None):
+    db_mode_key = resolve_db_mode(mode_param=mode)
+    conn = get_connection(db_mode=db_mode_key)
+    try:
+        params = db_get_adaptive_params(mode=db_mode_key, conn=conn)
+        fp_stats = fetch_false_positive_stats(conn=conn)
+        clean_count = db_count_clean_training_windows(mode=db_mode_key, conn=conn)
+    finally:
+        conn.close()
+
+    if not payload.apply:
+        summary_payload = {
+            "mode": db_mode_key,
+            "ewma_alpha": params["ewma_alpha"],
+            "z_threshold": params["z_threshold"],
+            "fp_rate": float(fp_stats.get("false_positive_rate", 0.0)),
+            "false_positive_count": int(fp_stats.get("false_positive_count", 0)),
+            "sample_count": clean_count,
+            "ml_ready": ml_models[db_mode_key].ml_ready,
+        }
+        proposal = await assistant_engine.propose_calibration_audit(summary_payload)
+        return {
+            "applied": False,
+            "mode": db_mode_key,
+            "current_alpha": params["ewma_alpha"],
+            "current_z_threshold": params["z_threshold"],
+            **proposal,
+        }
+
+    new_alpha = min(ALPHA_MAX, max(ALPHA_MIN, round(float(payload.recommended_alpha or params["ewma_alpha"]), 3)))
+    new_z = min(Z_MAX, max(Z_MIN, round(float(payload.recommended_z_threshold or params["z_threshold"]), 2)))
+    rationale = str(payload.rationale or "Applied AI calibration audit recommendation.").strip()
+    now_ms = int(time.time() * 1000)
+
+    baseline_engine.update_parameters(alpha=new_alpha, z_threshold=new_z)
+    mode_conn = get_connection(db_mode=db_mode_key)
+    try:
+        prev_alpha = params["ewma_alpha"]
+        prev_z = params["z_threshold"]
+        params["ewma_alpha"] = new_alpha
+        params["z_threshold"] = new_z
+        params["last_calibration_source"] = "llm_audit"
+        params["last_calibration_reason"] = rationale
+        params["updated_at_ms"] = now_ms
+        db_save_adaptive_params(params, mode=db_mode_key, conn=mode_conn)
+        db_insert_calibration_log(
+            source="llm_audit",
+            prev_alpha=prev_alpha,
+            new_alpha=new_alpha,
+            prev_z=prev_z,
+            new_z=new_z,
+            fp_rate=float(fp_stats.get("false_positive_rate", 0.0)),
+            sample_count=clean_count,
+            rationale=rationale,
+            created_at_ms=now_ms,
+            mode=db_mode_key,
+            conn=mode_conn,
+        )
+    finally:
+        mode_conn.close()
+
+    status = _build_ml_status(db_mode_key)
+    status["applied"] = True
+    return status
+
 @app.post("/api/assistant/test-endpoint")
 async def assistant_test_endpoint(payload: EndpointTestPayload):
-    raw_url = (payload.base_url or payload.endpoint_url or "").strip()
+    raw_url = assistant_engine._normalize_local_url((payload.base_url or payload.endpoint_url or "").strip())
     if not raw_url:
         return {"available": False, "status": "offline", "error": "No base_url provided."}
 
@@ -1522,8 +1965,8 @@ async def assistant_test_endpoint(payload: EndpointTestPayload):
 
     try:
         t0 = time.perf_counter()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(1.0, connect=0.5)) as client:
-            resp = await asyncio.wait_for(client.get(target_url, headers=headers), timeout=1.0)
+        async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(3.5, connect=2.0)) as client:
+            resp = await asyncio.wait_for(client.get(target_url, headers=headers), timeout=3.5)
         elapsed = time.perf_counter() - t0
         elapsed_ms = round(elapsed * 1000, 1)
 
@@ -1570,7 +2013,7 @@ async def assistant_test_endpoint(payload: EndpointTestPayload):
     except Exception as exc:
         return {
             "available": False,
-            "error": str(exc),
+            "error": str(exc).strip() or type(exc).__name__,
             "status": "offline",
             "endpoint": raw_url
         }
@@ -1596,23 +2039,40 @@ def stop_csv_replay():
 def get_csv_replay_status():
     return replay_engine.get_status()
 
-@app.get("/api/evaluation/threshold-sweep")
-def get_evaluation_threshold_sweep(mode: Optional[str] = None, data_source: Optional[str] = None):
-    conn = get_connection(db_mode=resolve_db_mode(data_source=data_source, mode_param=mode))
+_EVAL_CACHE_TTL_SEC = 5.0
+_eval_cache: Dict[tuple, tuple] = {}
+
+def _get_cached_evaluation(
+    endpoint_key: str,
+    db_mode_key: str,
+    data_source: Optional[str],
+    compute_fn: Any
+) -> Dict[str, Any]:
+    conn = get_connection(db_mode=db_mode_key)
     try:
+        window_count = count_telemetry_windows(conn, data_source=data_source)
+        cache_key = (endpoint_key, db_mode_key, window_count, data_source or "")
+        now = time.monotonic()
+        cached = _eval_cache.get(cache_key)
+        if cached and (now - cached[0]) <= _EVAL_CACHE_TTL_SEC:
+            return cached[1]
         windows = fetch_all_telemetry(conn, data_source=data_source)
     finally:
         conn.close()
-    return compute_threshold_sweep(windows, warmup_windows=WARMUP_WINDOWS)
+
+    result = compute_fn(windows, warmup_windows=WARMUP_WINDOWS)
+    _eval_cache[cache_key] = (time.monotonic(), result)
+    return result
+
+@app.get("/api/evaluation/threshold-sweep")
+def get_evaluation_threshold_sweep(mode: Optional[str] = None, data_source: Optional[str] = None):
+    db_mode_key = resolve_db_mode(data_source=data_source, mode_param=mode)
+    return _get_cached_evaluation("threshold_sweep", db_mode_key, data_source, compute_threshold_sweep)
 
 @app.get("/api/evaluation/ablation")
 def get_evaluation_ablation(mode: Optional[str] = None, data_source: Optional[str] = None):
-    conn = get_connection(db_mode=resolve_db_mode(data_source=data_source, mode_param=mode))
-    try:
-        windows = fetch_all_telemetry(conn, data_source=data_source)
-    finally:
-        conn.close()
-    return compute_ablation_analysis(windows, warmup_windows=WARMUP_WINDOWS)
+    db_mode_key = resolve_db_mode(data_source=data_source, mode_param=mode)
+    return _get_cached_evaluation("ablation", db_mode_key, data_source, compute_ablation_analysis)
 
 @app.post("/api/telemetry/prune", dependencies=[Depends(verify_api_key)])
 def prune_telemetry_endpoint(payload: Optional[PrunePayload] = None):

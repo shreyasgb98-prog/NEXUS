@@ -25,16 +25,18 @@ class TelemetryTableManager {
         const tabTrustedAps = document.getElementById('tabShowTrustedAps');
         const tabTelemetry = document.getElementById('tabShowTelemetry');
         const tabAlerts = document.getElementById('tabShowAlerts');
+        const tabArchiveRange = document.getElementById('tabShowArchiveRange');
 
         const apsContainer = document.getElementById('trustedApsContainer');
         const telContainer = document.getElementById('telemetryTableContainer');
         const alertsContainer = document.getElementById('alertsTableContainer');
+        const archiveContainer = document.getElementById('archiveRangeContainer');
 
         const activateTab = (activeTab, showContainer) => {
-            [tabTrustedAps, tabTelemetry, tabAlerts].forEach(t => {
+            [tabTrustedAps, tabTelemetry, tabAlerts, tabArchiveRange].forEach(t => {
                 if (t) t.classList.remove('active');
             });
-            [apsContainer, telContainer, alertsContainer].forEach(c => {
+            [apsContainer, telContainer, alertsContainer, archiveContainer].forEach(c => {
                 if (c) c.style.display = 'none';
             });
             if (activeTab) activeTab.classList.add('active');
@@ -49,6 +51,9 @@ class TelemetryTableManager {
         }
         if (tabAlerts) {
             tabAlerts.onclick = () => activateTab(tabAlerts, alertsContainer);
+        }
+        if (tabArchiveRange) {
+            tabArchiveRange.onclick = () => activateTab(tabArchiveRange, archiveContainer);
         }
     }
 
@@ -80,8 +85,10 @@ class TelemetryTableManager {
             }
         }
 
-        const isAnomaly = row.z_score >= 3.5 || row.state.includes('ANOMALY');
-        const zSign = row.z_score >= 0 ? '+' : '';
+        const zVal = Number(row.z_score ?? 0);
+        const isAnomaly = zVal >= 3.5 || row.state.includes('ANOMALY');
+        const zSign = zVal >= 0 ? '+' : '';
+        const rssiDisplay = (row.rssi === null || row.rssi === undefined || row.rssi === 0) ? '--' : `${row.rssi} dBm`;
 
         let pillClass = 'pill-active';
         if (row.state.includes('WARMUP')) pillClass = 'pill-warmup';
@@ -89,23 +96,34 @@ class TelemetryTableManager {
 
         tr.innerHTML = `
             <td class="font-mono">#${String(row.window_id).padStart(5, '0')}</td>
-            <td class="font-mono">${row.rssi} dBm</td>
-            <td class="font-mono ${isAnomaly ? 'text-rose font-bold' : ''}">${zSign}${row.z_score.toFixed(2)} &sigma;</td>
+            <td class="font-mono">${rssiDisplay}</td>
+            <td class="font-mono ${isAnomaly ? 'text-rose font-bold' : ''}">${zSign}${zVal.toFixed(2)} &sigma;</td>
             <td class="font-mono">${row.deauth_rate} /win</td>
             <td><span class="status-pill ${pillClass}">${row.state}</span></td>
         `;
 
         this.telemetryTbody.insertBefore(tr, this.telemetryTbody.firstChild);
-        while (this.telemetryTbody.children.length > this.maxTelemetryRows) {
-            this.telemetryTbody.removeChild(this.telemetryTbody.lastChild);
+        const preserveAll = Boolean(window.nexusApp && (window.nexusApp.ledgerPageSize === 0 || window.nexusApp.allWindowsHydratedAll));
+        if (preserveAll) {
+            this.maxTelemetryRows = Math.max(this.maxTelemetryRows, this.telemetryTbody.children.length);
+        } else {
+            while (this.telemetryTbody.children.length > this.maxTelemetryRows) {
+                this.telemetryTbody.removeChild(this.telemetryTbody.lastChild);
+            }
         }
     }
 
     addAlertEvent(alertRecord) {
         if (!this.alertsTbody) return;
         this.alerts.unshift(alertRecord);
-        const tr = document.createElement('tr');
+        const tr = this._createAlertRow(alertRecord);
+        this.alertsTbody.insertBefore(tr, this.alertsTbody.firstChild);
+        tr.classList.add('selected');
+        this.displayEvidence(alertRecord);
+    }
 
+    _createAlertRow(alertRecord) {
+        const tr = document.createElement('tr');
         let sevClass = 'pill-low';
         if (alertRecord.severity === 'high') sevClass = 'pill-high';
         else if (alertRecord.severity === 'medium') sevClass = 'pill-medium';
@@ -122,10 +140,27 @@ class TelemetryTableManager {
             tr.classList.add('selected');
             this.displayEvidence(alertRecord);
         };
+        return tr;
+    }
 
-        this.alertsTbody.insertBefore(tr, this.alertsTbody.firstChild);
-        tr.classList.add('selected');
-        this.displayEvidence(alertRecord);
+    renderAlertsBatch(alertRecordsNewestFirst) {
+        if (!this.alertsTbody) return;
+        this.alertsTbody.innerHTML = '';
+        this.alerts = Array.isArray(alertRecordsNewestFirst) ? [...alertRecordsNewestFirst] : [];
+        if (this.alerts.length === 0) return;
+
+        const frag = document.createDocumentFragment();
+        let firstRow = null;
+        for (let i = 0; i < this.alerts.length; i++) {
+            const tr = this._createAlertRow(this.alerts[i]);
+            if (i === 0) firstRow = tr;
+            frag.appendChild(tr);
+        }
+        this.alertsTbody.appendChild(frag);
+        if (firstRow) {
+            firstRow.classList.add('selected');
+            this.displayEvidence(this.alerts[0]);
+        }
     }
 
     displayEvidence(alertRecord) {
@@ -186,6 +221,9 @@ class TelemetryTableManager {
     }
 
     clear() {
+        if (window.nexusApp) {
+            window.nexusApp._ledgerRenderToken = (window.nexusApp._ledgerRenderToken || 0) + 1;
+        }
         if (this.telemetryTbody) this.telemetryTbody.innerHTML = '';
         if (this.alertsTbody) this.alertsTbody.innerHTML = '';
         if (this.evidenceContainer) this.evidenceContainer.textContent = '// No alert selected';

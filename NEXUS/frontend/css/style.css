@@ -429,9 +429,15 @@ html, body, .workstation-app, .workstation-body {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
+    gap: 5px;
     cursor: pointer;
     white-space: nowrap;
+}
+
+.win-icon {
+    display: inline-block;
+    vertical-align: -1px;
+    flex-shrink: 0;
 }
 
 .tool-btn:hover {
@@ -2892,6 +2898,21 @@ button:disabled {
     border-color: var(--border-subtle);
 }
 
+[data-theme="light"] .menu-item:hover,
+[data-theme="light"] .menu-item.active,
+[data-theme="light"] .menu-item.open {
+    background: #0a246a;
+    color: #ffffff;
+    outline: 1px solid #0a246a;
+}
+
+[data-theme="light"] .menu-item:hover .menu-label,
+[data-theme="light"] .menu-item.active .menu-label,
+[data-theme="light"] .menu-item.open .menu-label {
+    background: #0a246a;
+    color: #ffffff;
+}
+
 [data-theme="light"] .status-panel,
 [data-theme="light"] .sunken-panel {
     background: var(--bg-sunken);
@@ -3233,6 +3254,88 @@ button:disabled {
 
 [data-theme="light"] .toast-close:hover {
     color: #000000;
+}
+
+.vault-key-badge {
+    display: inline-block;
+    padding: 1px 5px;
+    font-size: 9px;
+    font-weight: 700;
+    background: var(--bg-sunken);
+    color: var(--text-muted);
+    border: 1px solid var(--border-subtle);
+    font-variant-numeric: tabular-nums;
+}
+
+.vault-key-badge.configured {
+    color: var(--status-emerald);
+    border-color: var(--status-emerald);
+}
+
+[data-theme="light"] .vault-key-badge {
+    background: var(--bg-sunken);
+    color: var(--text-secondary);
+    border-color: var(--border-subtle);
+}
+
+[data-theme="light"] .vault-key-badge.configured {
+    background: #dcfce7;
+    color: #14532d;
+    border-color: #15803d;
+}
+
+.assistant-action-row {
+    margin: 6px 0 4px 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.assistant-action-btn {
+    color: var(--accent-sky);
+    font-family: var(--font-mono);
+}
+
+.assistant-action-done,
+.action-done-badge {
+    display: inline-block;
+    padding: 2px 6px;
+    font-size: 10px;
+    font-weight: 700;
+    background: #052e16;
+    color: #4ade80;
+    border: 1px solid #16a34a;
+}
+
+.action-btn-executed,
+.action-btn-executed:disabled {
+    opacity: 1 !important;
+    cursor: default !important;
+    font-weight: 700;
+    background-color: #052e16 !important;
+    color: #4ade80 !important;
+    border: 1px solid #16a34a !important;
+}
+
+[data-theme="light"] .assistant-action-btn {
+    color: var(--accent-blue);
+}
+
+[data-theme="light"] .assistant-action-done,
+[data-theme="light"] .action-done-badge {
+    background: #dcfce7;
+    color: #14532d;
+    border: 1px solid #15803d;
+}
+
+[data-theme="light"] .action-btn-executed,
+[data-theme="light"] .action-btn-executed:disabled {
+    opacity: 1 !important;
+    cursor: default !important;
+    font-weight: 700;
+    background-color: #dcfce7 !important;
+    color: #14532d !important;
+    border: 1px solid #15803d !important;
 }
 
 [data-theme="light"] .assistant-msg.user {

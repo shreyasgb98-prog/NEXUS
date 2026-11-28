@@ -242,6 +242,29 @@ def compute_ablation_analysis(
         }
     ]
 
+    if len(sorted_all_windows) >= 60:
+        from .adaptive_ml import AdaptiveRFModel
+        clean_prefix = [
+            w for w in sorted_all_windows[:max(60, len(sorted_all_windows) // 2)]
+            if int(w.get("is_attack_labelled", 0)) == 0
+        ]
+        if len(clean_prefix) < 60:
+            clean_prefix = [w for w in sorted_all_windows if int(w.get("is_attack_labelled", 0)) == 0]
+        hybrid_ml = AdaptiveRFModel()
+        fit_res = hybrid_ml.fit_clean_windows(clean_prefix)
+        hybrid_flags: Dict[int, int] = {}
+        if fit_res.get("ml_ready"):
+            for w in eval_windows:
+                wid = int(w.get("window_id", 0))
+                ml_res = hybrid_ml.score_window(w)
+                base_flag = int(w.get("flag_adaptive", 0))
+                hybrid_flags[wid] = 1 if (base_flag == 1 or (ml_res["ml_score"] >= 0.72 and ml_res["ml_anomaly"])) else 0
+            configurations.append({
+                "id": "config_5_hybrid_ewma_ml",
+                "name": "Hybrid EWMA + IsolationForest",
+                "flag_fn": lambda w, hf=hybrid_flags: hf.get(int(w.get("window_id", 0)), 0)
+            })
+
     ablation_results: Dict[str, Any] = {}
 
     for cfg in configurations:

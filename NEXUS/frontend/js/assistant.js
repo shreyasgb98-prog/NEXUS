@@ -14,9 +14,13 @@ class NexusAssistant {
         this.messagesContainer = document.getElementById('assistantMessages');
         this.chipsContainer = document.getElementById('assistantChips');
 
-        this.chatHistory = [];
+        this.histories = { simulation: [], live: [] };
+        this.renderedHtmlByMode = { simulation: '', live: '' };
+        this.currentChatMode = this.getActiveContext().mode;
         this.currentAbortController = null;
         this.isStreaming = false;
+        this.activeProvider = 'ollama';
+        this.activeModel = 'llama3.2';
 
         this.suggestedQueries = [
             "Why was the last alert raised?",
@@ -52,6 +56,104 @@ class NexusAssistant {
 
         this.renderSuggestedChips();
         this.addSystemGreeting();
+        this.updateContextBar();
+        window.addEventListener('nexus:incident-selection-changed', () => this.updateContextBar());
+    }
+
+    get chatHistory() {
+        return this.histories[this.currentChatMode];
+    }
+
+    set chatHistory(val) {
+        this.histories[this.currentChatMode] = Array.isArray(val) ? val : [];
+    }
+
+    switchMode(newMode) {
+        const targetMode = String(newMode || '').toLowerCase() === 'live' ? 'live' : 'simulation';
+        if (targetMode === this.currentChatMode) {
+            this.updateContextBar();
+            return;
+        }
+        this.renderedHtmlByMode[this.currentChatMode] = this.messagesContainer ? this.messagesContainer.innerHTML : '';
+        this.currentChatMode = targetMode;
+        if (this.messagesContainer) {
+            const savedHtml = this.renderedHtmlByMode[targetMode] || '';
+            this.messagesContainer.innerHTML = savedHtml;
+            if (!savedHtml) {
+                this.addSystemGreeting();
+            } else {
+                this.bindCitationEvents(this.messagesContainer);
+            }
+            this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+        }
+        this.updateContextBar();
+    }
+
+    getActiveContext() {
+        const app = window.nexusApp;
+        const im = app && app.incidentManager;
+        let selectedIncidentIds = [];
+        if (im && im.selectedIncidentIds && im.selectedIncidentIds.size > 0) {
+            selectedIncidentIds = Array.from(im.selectedIncidentIds);
+        } else if (im && im.selectedIncident && (im.selectedIncident.id || im.selectedIncident.incident_id)) {
+            selectedIncidentIds = [im.selectedIncident.id || im.selectedIncident.incident_id];
+        }
+        const selectedIncidentId = selectedIncidentIds[0] || null;
+        const rawMode = (app && (app.currentMode || app.mode)) || localStorage.getItem('nexus_active_mode') || 'simulation';
+        const mode = String(rawMode).toLowerCase() === 'live' ? 'live' : 'simulation';
+        let permission = document.getElementById('selectAssistantPermission')?.value;
+        if (!permission) {
+            try {
+                permission = localStorage.getItem('nexus_assistant_permission') || 'ask';
+            } catch (e) {
+                permission = 'ask';
+            }
+        }
+        return { selectedIncidentId, selectedIncidentIds, mode, permission };
+    }
+
+    updateContextBar() {
+        const bar = document.getElementById('assistantContextBar');
+        if (!bar) return;
+        const ctx = this.getActiveContext();
+        const count = ctx.selectedIncidentIds.length;
+        const target = count > 1
+            ? `${count} incidents selected`
+            : (ctx.selectedIncidentId ? ctx.selectedIncidentId : 'Latest Telemetry');
+        const permLabel = ctx.permission === 'read_only' ? 'READ-ONLY' : (ctx.permission === 'auto' ? 'AUTO-HEAL' : 'ASK');
+        bar.textContent = `Context: ${target} [${ctx.mode.toUpperCase()}] | Mode: ${permLabel}`;
+    }
+
+    async refreshEngineConfig() {
+        try {
+            const resp = await fetch('/api/assistant/config');
+            if (resp.ok) {
+                const cfg = await resp.json();
+                this.updateEngineIndicator(cfg);
+            }
+        } catch (e) {
+            // Standalone fallback
+        }
+    }
+
+    updateEngineIndicator(cfg) {
+        if (!cfg || typeof cfg !== 'object') return;
+        const provider = String(cfg.active_provider || 'ollama').toLowerCase();
+        const model = String(cfg.active_model || cfg.ollama_model || 'llama3.2');
+        this.activeProvider = provider;
+        this.activeModel = model;
+
+        const subtitle = document.getElementById('assistantEngineSubtitle');
+        if (subtitle) {
+            const labels = {
+                ollama: 'OLLAMA LOCAL',
+                gemini: 'GEMINI (OLLAMA BACKUP)',
+                claude: 'CLAUDE (OLLAMA BACKUP)',
+                openai: 'OPENAI GPT (OLLAMA BACKUP)'
+            };
+            const tag = labels[provider] || provider.toUpperCase();
+            subtitle.textContent = `${tag} \u2022 ${model}`;
+        }
     }
 
     toggleDrawer() {
@@ -68,6 +170,11 @@ class NexusAssistant {
         if (!this.drawer) return;
         this.drawer.classList.add('open');
         if (this.toggleBtn) this.toggleBtn.classList.add('active');
+        if (!this._configLoaded) {
+            this._configLoaded = true;
+            this.refreshEngineConfig();
+        }
+        this.updateContextBar();
         if (this.inputEl) this.inputEl.focus();
     }
 
@@ -121,8 +228,28 @@ class NexusAssistant {
         return bodyDiv;
     }
 
+    stopStreaming() {
+        if (this.currentAbortController) {
+            this.currentAbortController.abort();
+            this.currentAbortController = null;
+        }
+        if (this._fallbackInterval) {
+            clearInterval(this._fallbackInterval);
+            this._fallbackInterval = null;
+        }
+        this.isStreaming = false;
+        if (this.sendBtn) {
+            this.sendBtn.textContent = 'Send';
+            this.sendBtn.classList.remove('btn-danger');
+        }
+    }
+
     async handleSend() {
-        if (this.isStreaming || !this.inputEl) return;
+        if (this.isStreaming) {
+            this.stopStreaming();
+            return;
+        }
+        if (!this.inputEl) return;
         const query = this.inputEl.value.trim();
         if (!query) return;
 
@@ -131,7 +258,10 @@ class NexusAssistant {
         this.chatHistory.push({ role: 'user', content: query });
 
         // Prepare Assistant Response Container
-        const responseBody = this.appendMessage('assistant', '<span class="typing-indicator">Analyzing telemetry stream...</span>');
+        const responseBody = this.appendMessage('assistant', '');
+        if (responseBody) {
+            responseBody.innerHTML = '<span class="typing-indicator">Analyzing telemetry stream...</span>';
+        }
         this.isStreaming = true;
         if (this.sendBtn) {
             this.sendBtn.textContent = 'Stop';
@@ -139,7 +269,11 @@ class NexusAssistant {
         }
 
         const endpointUrl = (document.getElementById('inputLlmUrl')?.value || 'http://localhost:11434').trim();
-        const modelName = (document.getElementById('inputLlmModel')?.value || 'llama3.2').trim();
+        const selectedProvider = this.activeProvider || document.getElementById('selectAiProvider')?.value || 'ollama';
+        const customModel = (document.getElementById('inputCustomCloudModel')?.value || '').trim();
+        const modelName = this.activeModel || customModel || document.getElementById('selectCloudModel')?.value || (document.getElementById('inputLlmModel')?.value || 'llama3.2').trim();
+        this.updateContextBar();
+        const activeCtx = this.getActiveContext();
 
         this.currentAbortController = new AbortController();
         let accumulatedText = '';
@@ -151,8 +285,13 @@ class NexusAssistant {
                 body: JSON.stringify({
                     message: query,
                     history: this.chatHistory.slice(-6),
+                    provider: selectedProvider,
+                    model: modelName,
                     ollama_url: endpointUrl,
-                    model: modelName
+                    selected_incident_id: activeCtx.selectedIncidentId,
+                    selected_incident_ids: activeCtx.selectedIncidentIds,
+                    mode: activeCtx.mode,
+                    action_permission: activeCtx.permission
                 }),
                 signal: this.currentAbortController.signal
             });
@@ -287,13 +426,18 @@ class NexusAssistant {
     }
 
     simulateStreamingFallback(container, fullText) {
+        if (this._fallbackInterval) {
+            clearInterval(this._fallbackInterval);
+            this._fallbackInterval = null;
+        }
         let currentIdx = 0;
         container.innerHTML = '';
-        const interval = setInterval(() => {
+        this._fallbackInterval = setInterval(() => {
             currentIdx += 4;
             if (currentIdx >= fullText.length) {
                 currentIdx = fullText.length;
-                clearInterval(interval);
+                clearInterval(this._fallbackInterval);
+                this._fallbackInterval = null;
                 this.chatHistory.push({ role: 'assistant', content: fullText });
             }
             container.innerHTML = this.renderMarkdown(fullText.substring(0, currentIdx));
@@ -304,7 +448,43 @@ class NexusAssistant {
 
     renderMarkdown(text) {
         if (!text) return '';
-        let html = text
+        const escapeHtml = (s) => String(s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+
+        const actionPlaceholders = [];
+        let cleanText = text.replace(/\[\[ACTION_DONE:(\{[\s\S]*?\})\]\]/g, (match, jsonStr) => {
+            const idx = actionPlaceholders.length;
+            try {
+                const parsed = JSON.parse(jsonStr);
+                const detail = escapeHtml(parsed.detail || parsed.label || parsed.action || 'Completed');
+                actionPlaceholders.push(`<div class="assistant-action-row"><span class="sunken-panel assistant-action-done action-done-badge font-mono">AUTO-EXECUTED: ${detail}</span></div>`);
+            } catch (e) {
+                actionPlaceholders.push('');
+            }
+            return `@@NEXUS_ACTION_${idx}@@`;
+        });
+
+        cleanText = cleanText.replace(/\[\[ACTION:(\{[\s\S]*?\})\]\]/g, (match, jsonStr) => {
+            const idx = actionPlaceholders.length;
+            try {
+                const parsed = JSON.parse(jsonStr);
+                const label = escapeHtml(parsed.label || parsed.action || 'Run Action');
+                const encoded = encodeURIComponent(JSON.stringify({
+                    action: parsed.action,
+                    params: parsed.params || {},
+                    label: parsed.label || parsed.action
+                }));
+                actionPlaceholders.push(`<div class="assistant-action-row"><button type="button" class="tool-btn tool-btn-sm assistant-action-btn" data-action-payload="${encoded}">Execute: ${label}</button></div>`);
+            } catch (e) {
+                actionPlaceholders.push('');
+            }
+            return `@@NEXUS_ACTION_${idx}@@`;
+        });
+
+        let html = cleanText
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;');
@@ -332,10 +512,75 @@ class NexusAssistant {
             return `<button class="cite-badge cite-incident" data-inc="${incId}" title="Inspect Incident ${incId}">${incId}</button>`;
         });
 
+        // Restore rendered action buttons / auto-executed badges
+        actionPlaceholders.forEach((snippet, idx) => {
+            html = html.replace(`@@NEXUS_ACTION_${idx}@@`, snippet);
+        });
+
         return html;
     }
 
     bindCitationEvents(container) {
+        // Permissioned Action Buttons
+        container.querySelectorAll('.assistant-action-btn').forEach(btn => {
+            if (btn.dataset.executed === 'true') {
+                btn.disabled = true;
+                btn.classList.add('action-btn-executed');
+                if (!btn.textContent.startsWith('[EXECUTED]')) {
+                    btn.textContent = '[EXECUTED]';
+                }
+                return;
+            }
+            btn.onclick = async (e) => {
+                e.preventDefault();
+                if (btn.disabled) return;
+                let payloadObj = null;
+                try {
+                    payloadObj = JSON.parse(decodeURIComponent(btn.dataset.actionPayload || ''));
+                } catch (err) {
+                    return;
+                }
+                const origText = btn.textContent;
+                btn.disabled = true;
+                btn.textContent = 'Executing...';
+                const app = window.nexusApp;
+                const mode = this.getActiveContext().mode;
+
+                try {
+                    const resp = await fetch('/api/assistant/execute-action', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            action: payloadObj.action,
+                            params: payloadObj.params || {},
+                            mode: mode
+                        })
+                    });
+                    const data = await resp.json().catch(() => ({}));
+                    if (!resp.ok) {
+                        throw new Error(data.detail || `HTTP ${resp.status}`);
+                    }
+                    btn.dataset.executed = 'true';
+                    btn.classList.add('action-btn-executed');
+                    btn.textContent = `[EXECUTED] ${payloadObj.label || payloadObj.action}`;
+                    if (app && app.opsConsole) {
+                        app.opsConsole.showToast('ACTION EXECUTED', data.detail || payloadObj.label || payloadObj.action, 'success');
+                    }
+                    if (app && app.settingsManager && typeof app.settingsManager.loadMlStatus === 'function') {
+                        app.settingsManager.loadMlStatus();
+                    }
+                    if (app && typeof app.hydrateFromBackend === 'function' && (payloadObj.action || '').includes('incident')) {
+                        app.hydrateFromBackend(mode);
+                    }
+                } catch (err) {
+                    btn.disabled = false;
+                    btn.textContent = origText;
+                    if (app && app.opsConsole) {
+                        app.opsConsole.showToast('ACTION ERROR', err.message, 'danger');
+                    }
+                }
+            };
+        });
         // Window zoom/highlight buttons
         container.querySelectorAll('.cite-window').forEach(btn => {
             btn.onclick = (e) => {
@@ -362,7 +607,8 @@ class NexusAssistant {
     }
 
     clearChat() {
-        this.chatHistory = [];
+        this.histories[this.currentChatMode] = [];
+        this.renderedHtmlByMode[this.currentChatMode] = '';
         if (this.messagesContainer) {
             this.messagesContainer.innerHTML = '';
             this.addSystemGreeting();

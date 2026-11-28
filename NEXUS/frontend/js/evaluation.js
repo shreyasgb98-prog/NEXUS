@@ -4,6 +4,7 @@
 class EvaluationManager {
     constructor() {
         this.initialized = false;
+        this.ablationLoaded = false;
     }
 
     init() {
@@ -24,7 +25,13 @@ class EvaluationManager {
             };
         }
 
-        this.loadAblationTable();
+        const benchPanel = document.getElementById('panel-benchmark');
+        const isBenchActive = Boolean(
+            benchPanel && (benchPanel.classList.contains('active') || benchPanel.style.display === 'flex')
+        );
+        if (isBenchActive) {
+            this.loadAblationTable();
+        }
     }
 
     getApiContext() {
@@ -41,6 +48,7 @@ class EvaluationManager {
             const { apiBase, dbMode } = this.getApiContext();
             const resp = await fetch(`${apiBase}/api/evaluation/ablation?mode=${dbMode}`);
             if (!resp.ok) return;
+            this.ablationLoaded = true;
             const data = await resp.json();
             const cfgs = data.configurations || {};
 

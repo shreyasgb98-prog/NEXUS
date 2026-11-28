@@ -92,6 +92,16 @@ class NexusApp {
         this.operatorFalsePositives = new Set();
         this.ledgerOffset = 0;
         this.ledgerPageSize = 100;
+        this.ledgerTotalCount = 0;
+        this.telemetryTableDirty = false;
+        this._hydrateToken = 0;
+        this._initialHydratePromise = null;
+        this._hydrateAbortController = null;
+        this._phase2Loading = false;
+        this._ledgerPageToken = 0;
+        this._ledgerPageAbortController = null;
+        this._vscrollRows = null;
+        this._vscrollRowHeight = 22;
 
         // Error counters
         this.serialErrorCount = 0;
@@ -167,7 +177,7 @@ class NexusApp {
         return window.location.port === '8000' ? '' : 'http://127.0.0.1:8000';
     }
 
-    applyTheme(theme) {
+    applyTheme(theme, persistRemote = false) {
         const normalized = theme === 'light' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', normalized);
         localStorage.setItem('nexus_theme', normalized);
@@ -176,12 +186,22 @@ class NexusApp {
             btn.textContent = normalized === 'light' ? 'Theme: Light' : 'Theme: Dark';
         }
         if (this.chart) this.chart.render();
-        this.renderThresholdSweepChart();
+        const benchPanel = document.getElementById('panel-benchmark');
+        if (benchPanel && (benchPanel.classList.contains('active') || benchPanel.style.display === 'flex')) {
+            this.renderThresholdSweepChart();
+        }
+        if (persistRemote) {
+            fetch(`${this.getApiBase()}/api/ui-prefs`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ theme: normalized })
+            }).catch(() => {});
+        }
     }
 
     toggleTheme() {
         const current = document.documentElement.getAttribute('data-theme') || localStorage.getItem('nexus_theme') || 'dark';
-        this.applyTheme(current === 'light' ? 'dark' : 'light');
+        this.applyTheme(current === 'light' ? 'dark' : 'light', true);
     }
 
     initDOM() {
@@ -212,6 +232,11 @@ class NexusApp {
                         this.chart.render();
                     }
                 });
+            } else if (tabId === 'telemetry') {
+                if (this.telemetryTableDirty) {
+                    this.telemetryTableDirty = false;
+                    this.renderTelemetryPage(this.ledgerOffset);
+                }
             } else if (tabId === 'incidents') {
                 const incPane = document.getElementById('incidentsTableContainer');
                 if (incPane) incPane.style.display = 'flex';
@@ -510,8 +535,19 @@ class NexusApp {
         }
 
         // Win2K Light / Dark Theme Switcher
-        const savedTheme = localStorage.getItem('nexus_theme') || 'dark';
-        this.applyTheme(savedTheme);
+        const localTheme = localStorage.getItem('nexus_theme');
+        const savedTheme = localTheme || 'dark';
+        this.applyTheme(savedTheme, false);
+        if (!localTheme) {
+            fetch(`${this.getApiBase()}/api/ui-prefs`)
+                .then(res => res.ok ? res.json() : null)
+                .then(data => {
+                    if (data && data.theme) {
+                        this.applyTheme(data.theme, false);
+                    }
+                })
+                .catch(() => {});
+        }
         const btnToggleTheme = document.getElementById('btnToggleTheme');
         if (btnToggleTheme) {
             btnToggleTheme.onclick = () => this.toggleTheme();
@@ -583,7 +619,7 @@ class NexusApp {
             btnRunSweep.onclick = () => {
                 this.renderThresholdSweepChart();
                 if (this.opsConsole) {
-                    this.opsConsole.showToast('SWEEP COMPUTED', 'Empirical threshold sweep completed across Z = 2.0σ to 5.0σ. Optimal F1 = 0.96 at Z = 3.5σ.', 'success', 4000);
+                    this.opsConsole.showToast('SWEEP COMPUTED', 'Empirical threshold sweep updated across Z = 2.0\u03C3 to 5.0\u03C3 from stored telemetry.', 'success', 4000);
                 }
             };
         }
@@ -720,41 +756,145 @@ class NexusApp {
         // Reload Depth Selector & Hydration Button
         const selReloadDepth = document.getElementById('selectReloadDepth');
         if (selReloadDepth) {
-            const savedDepth = localStorage.getItem('nexus_reload_depth');
+            let savedDepth = localStorage.getItem('nexus_reload_depth');
+            if (savedDepth === '65') {
+                savedDepth = '50';
+                localStorage.setItem('nexus_reload_depth', '50');
+            } else if (savedDepth === '0') {
+                savedDepth = '100';
+                localStorage.setItem('nexus_reload_depth', '100');
+            }
             if (savedDepth !== null) selReloadDepth.value = savedDepth;
             selReloadDepth.onchange = () => {
+                const newDepth = parseInt(selReloadDepth.value, 10);
                 localStorage.setItem('nexus_reload_depth', selReloadDepth.value);
+                if (newDepth > 0 && this.allWindows.length >= newDepth) {
+                    this._hydrateToken = (this._hydrateToken || 0) + 1;
+                    if (this._hydrateAbortController) {
+                        this._hydrateAbortController.abort();
+                        this._hydrateAbortController = null;
+                    }
+                    this.allWindows = this.allWindows.slice(this.allWindows.length - newDepth);
+                    this.rebuildChartFromWindows(this.allWindows);
+                    this.syncAnomalyAlertsLogFromWindows();
+                    this.ledgerOffset = 0;
+                    this.allWindowsHydratedAll = false;
+                    const telemetryPanel = document.getElementById('panel-telemetry');
+                    const isTelemetryActive = Boolean(
+                        telemetryPanel && (telemetryPanel.classList.contains('active') || getComputedStyle(telemetryPanel).display !== 'none')
+                    );
+                    if (isTelemetryActive) {
+                        this.telemetryTableDirty = false;
+                        this.renderTelemetryPage(0);
+                    } else {
+                        this.telemetryTableDirty = true;
+                    }
+                    this.updateOperationalKpis();
+                    this.updateNodeHealthCard();
+                    if (this.opsConsole) {
+                        this.opsConsole.showToast('HISTORY SLICED', `Telemetry window depth reduced to ${this.allWindows.length} in memory.`, 'info');
+                    }
+                } else {
+                    this.hydrateFromBackend().then(() => {
+                        if (this.chart) this.chart.render();
+                    });
+                }
             };
         }
         const btnReloadHistory = document.getElementById('btnReloadHistory');
         if (btnReloadHistory) {
             btnReloadHistory.onclick = () => {
-                this.allWindows = [];
-                if (this.chart) this.chart.clear();
-                this.windowCount = 0;
+                const depth = parseInt(localStorage.getItem('nexus_reload_depth') || '100', 10);
+                this._announcePhase2Complete = (depth === 0 || isNaN(depth) || depth > 100);
                 this.hydrateFromBackend().then(() => {
                     if (this.chart) this.chart.render();
                     if (this.opsConsole) {
-                        this.opsConsole.showToast('HYDRATION', `Reloaded ${this.allWindows.length} windows from backend storage.`, 'success');
+                        if (this._announcePhase2Complete) {
+                            this.opsConsole.showToast('HYDRATION', `Loaded latest ${this.allWindows.length} windows; fetching remaining archive in background...`, 'info');
+                        } else {
+                            this.opsConsole.showToast('HYDRATION', `Reloaded ${this.allWindows.length} windows from backend storage.`, 'success');
+                        }
                     }
                 });
             };
         }
 
         // Telemetry Ledger Pagination Controls (Tab 3)
-        const btnLedgerOlder = document.getElementById('btnLedgerOlder');
+        const selLedgerPageSize = document.getElementById('selectLedgerPageSize');
+        if (selLedgerPageSize) {
+            const savedPageSize = localStorage.getItem('nexus_ledger_page_size');
+            if (savedPageSize !== null) {
+                selLedgerPageSize.value = savedPageSize;
+                const parsed = parseInt(savedPageSize, 10);
+                if (!isNaN(parsed)) this.ledgerPageSize = parsed;
+            }
+            selLedgerPageSize.onchange = () => {
+                const parsed = parseInt(selLedgerPageSize.value, 10);
+                this.ledgerPageSize = isNaN(parsed) ? 100 : parsed;
+                localStorage.setItem('nexus_ledger_page_size', String(this.ledgerPageSize));
+                this.ledgerOffset = 0;
+                this.loadTelemetryPage(0);
+            };
+        }
+        const btnLedgerFirst = document.getElementById('btnLedgerFirst');
         const btnLedgerNewer = document.getElementById('btnLedgerNewer');
+        const inLedgerPageNum = document.getElementById('inputLedgerPageNum');
+        const btnLedgerOlder = document.getElementById('btnLedgerOlder');
+        const btnLedgerLast = document.getElementById('btnLedgerLast');
         const btnLedgerLatest = document.getElementById('btnLedgerLatest');
-        if (btnLedgerOlder) {
-            btnLedgerOlder.onclick = () => {
-                this.ledgerOffset += this.ledgerPageSize;
-                this.loadTelemetryPage(this.ledgerOffset);
+
+        if (btnLedgerFirst) {
+            btnLedgerFirst.onclick = () => {
+                if (this.ledgerPageSize === 0) return;
+                this.ledgerOffset = 0;
+                this.loadTelemetryPage(0);
             };
         }
         if (btnLedgerNewer) {
             btnLedgerNewer.onclick = () => {
+                if (this.ledgerPageSize === 0) return;
+                if (this.ledgerOffset <= 0) return;
                 this.ledgerOffset = Math.max(0, this.ledgerOffset - this.ledgerPageSize);
                 this.loadTelemetryPage(this.ledgerOffset);
+            };
+        }
+        if (inLedgerPageNum) {
+            const handlePageJump = () => {
+                if (this.ledgerPageSize === 0) return;
+                const total = this.getEffectiveLedgerTotal();
+                const totalPages = total > 0 ? Math.max(1, Math.ceil(total / this.ledgerPageSize)) : 1;
+                let page = parseInt(inLedgerPageNum.value, 10);
+                if (isNaN(page)) page = 1;
+                page = Math.max(1, Math.min(totalPages, page));
+                inLedgerPageNum.value = page;
+                this.ledgerOffset = (page - 1) * this.ledgerPageSize;
+                this.loadTelemetryPage(this.ledgerOffset);
+            };
+            inLedgerPageNum.onchange = handlePageJump;
+            inLedgerPageNum.onkeydown = (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handlePageJump();
+                }
+            };
+        }
+        if (btnLedgerOlder) {
+            btnLedgerOlder.onclick = () => {
+                if (this.ledgerPageSize === 0) return;
+                const total = this.getEffectiveLedgerTotal();
+                const lastOffset = total > 0 ? Math.floor((total - 1) / this.ledgerPageSize) * this.ledgerPageSize : 0;
+                if (this.ledgerOffset >= lastOffset) return;
+                this.ledgerOffset = Math.min(lastOffset, this.ledgerOffset + this.ledgerPageSize);
+                this.loadTelemetryPage(this.ledgerOffset);
+            };
+        }
+        if (btnLedgerLast) {
+            btnLedgerLast.onclick = () => {
+                if (this.ledgerPageSize === 0) return;
+                const total = this.getEffectiveLedgerTotal();
+                const lastOffset = total > 0 ? Math.floor((total - 1) / this.ledgerPageSize) * this.ledgerPageSize : 0;
+                this.ledgerOffset = lastOffset;
+                this.loadTelemetryPage(lastOffset);
             };
         }
         if (btnLedgerLatest) {
@@ -763,6 +903,126 @@ class NexusApp {
                 this.hydrateFromBackend().then(() => {
                     if (this.chart) this.chart.render();
                 });
+            };
+        }
+
+        const telemetryScrollWrapper = document.querySelector('#telemetryTableContainer .table-scroll-wrapper');
+        if (telemetryScrollWrapper) {
+            let vscrollRafPending = false;
+            telemetryScrollWrapper.addEventListener('scroll', () => {
+                if (!this._vscrollRows || vscrollRafPending) return;
+                vscrollRafPending = true;
+                requestAnimationFrame(() => {
+                    vscrollRafPending = false;
+                    if (this._vscrollRows) {
+                        this.renderVirtualTelemetryWindow();
+                    }
+                });
+            }, { passive: true });
+        }
+
+        // Tab 3: Archive Range & Export Controls
+        const btnPullRange = document.getElementById('btnPullRange');
+        if (btnPullRange) {
+            btnPullRange.onclick = async () => {
+                const statusEl = document.getElementById('archiveRangeStatus');
+                const tbody = document.getElementById('archiveRangeBody');
+                const params = this.buildArchiveRangeQueryParams();
+
+                if (!params) {
+                    if (statusEl) {
+                        statusEl.textContent = 'Please specify either Start/End Window # or Start/End Date/Time.';
+                        statusEl.style.color = 'var(--text-danger, #ef4444)';
+                    }
+                    return;
+                }
+
+                params.set('format', 'json');
+                if (statusEl) {
+                    statusEl.textContent = 'Pulling range from SQLite...';
+                    statusEl.style.color = 'var(--text-muted)';
+                }
+                btnPullRange.disabled = true;
+
+                try {
+                    const res = await fetch(`${this.getApiBase()}/api/telemetry/range?${params.toString()}`);
+                    if (!res.ok) {
+                        const errData = await res.json().catch(() => ({}));
+                        throw new Error(errData.detail || `HTTP ${res.status}`);
+                    }
+                    const rows = await res.json();
+                    if (tbody) {
+                        tbody.innerHTML = '';
+                        if (!Array.isArray(rows) || rows.length === 0) {
+                            tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 12px;">No windows found for specified range</td></tr>';
+                        } else {
+                            const html = rows.map(r => {
+                                const winId = r.window_id ?? r.id ?? 0;
+                                const dt = r.epoch_ms ? new Date(Number(r.epoch_ms)) : null;
+                                const tsDisplay = (dt && !isNaN(dt.getTime()))
+                                    ? `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}:${String(dt.getSeconds()).padStart(2, '0')}`
+                                    : '--';
+                                const rawRssi = r.rssi ?? r.rssi_mean ?? r.rssi_avg;
+                                const rssiDisplay = (rawRssi !== null && rawRssi !== undefined && rawRssi !== 0) ? `${Number(rawRssi).toFixed(1)} dBm` : '--';
+                                const zVal = Number(r.z_deauth ?? r.z_score ?? 0);
+                                const isAnomaly = zVal >= 3.5 || Boolean(r.flag_nexus) || Boolean(r.is_attack_labelled);
+                                const zSign = zVal >= 0 ? '+' : '';
+                                const deauthVal = r.deauth ?? r.deauth_count ?? 0;
+
+                                let pillClass = 'pill-active';
+                                let stateLabel = 'NORMAL';
+                                if (r.is_attack_labelled) {
+                                    pillClass = 'pill-high';
+                                    stateLabel = 'ATTACK';
+                                } else if (r.flag_nexus || isAnomaly) {
+                                    pillClass = 'pill-high';
+                                    stateLabel = 'ANOMALY';
+                                }
+
+                                return `<tr><td class="font-mono">#${String(winId).padStart(5, '0')}</td><td class="font-mono">${tsDisplay}</td><td class="font-mono">${rssiDisplay}</td><td class="font-mono ${isAnomaly ? 'text-rose font-bold' : ''}">${zSign}${zVal.toFixed(2)} &sigma;</td><td class="font-mono">${deauthVal} /win</td><td><span class="status-pill ${pillClass}">${stateLabel}</span></td></tr>`;
+                            }).join('');
+                            tbody.innerHTML = html;
+                        }
+                    }
+                    if (statusEl) {
+                        statusEl.textContent = `Loaded ${rows.length} windows from SQLite archive.`;
+                        statusEl.style.color = 'var(--text-muted)';
+                    }
+                } catch (e) {
+                    if (statusEl) {
+                        statusEl.textContent = `Error: ${e.message}`;
+                        statusEl.style.color = 'var(--text-danger, #ef4444)';
+                    }
+                } finally {
+                    btnPullRange.disabled = false;
+                }
+            };
+        }
+
+        const btnDownloadRangeCsv = document.getElementById('btnDownloadRangeCsv');
+        if (btnDownloadRangeCsv) {
+            btnDownloadRangeCsv.onclick = () => {
+                const statusEl = document.getElementById('archiveRangeStatus');
+                const params = this.buildArchiveRangeQueryParams();
+                if (!params) {
+                    if (statusEl) {
+                        statusEl.textContent = 'Please specify range before downloading CSV.';
+                        statusEl.style.color = 'var(--text-danger, #ef4444)';
+                    }
+                    return;
+                }
+                params.set('format', 'csv');
+                const downloadUrl = `${this.getApiBase()}/api/telemetry/range?${params.toString()}`;
+                const link = document.createElement('a');
+                link.href = downloadUrl;
+                link.setAttribute('download', `nexus_archive_replay_${params.get('mode') || 'data'}.csv`);
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                if (statusEl) {
+                    statusEl.textContent = 'CSV download initiated.';
+                    statusEl.style.color = 'var(--text-muted)';
+                }
             };
         }
 
@@ -863,7 +1123,9 @@ class NexusApp {
             this.evaluationManager.init();
         }
 
-        this.loadSettings();
+        if (!this.settingsManager) {
+            this.loadSettings();
+        }
     }
 
     showWin32Dialog(title, contentHtml) {
@@ -939,7 +1201,6 @@ class NexusApp {
             this.settingsManager.saveSettings();
             return;
         }
-        const inApiKey = document.getElementById('inputApiKey');
         const inMaxWindows = document.getElementById('inputMaxWindows');
         const inPruneDays = document.getElementById('inputPruneDays');
         const inLlmUrl = document.getElementById('inputLlmUrl');
@@ -949,7 +1210,6 @@ class NexusApp {
         const inFixed = document.getElementById('inputFixedThreshold');
         const inWarmup = document.getElementById('inputWarmup');
 
-        const apiKey = inApiKey ? inApiKey.value.trim() : '';
         const maxWindows = inMaxWindows ? inMaxWindows.value : '500';
         const pruneDays = inPruneDays ? inPruneDays.value : '7';
         const alpha = inAlpha ? parseFloat(inAlpha.value) || 0.9 : 0.9;
@@ -960,12 +1220,11 @@ class NexusApp {
         const prevPruneDays = localStorage.getItem('nexus_prune_days');
 
         try {
-            if (inApiKey) localStorage.setItem('nexus_api_key', apiKey);
+            localStorage.removeItem('nexus_api_key');
             if (inMaxWindows) localStorage.setItem('nexus_max_windows', maxWindows);
             if (inPruneDays) localStorage.setItem('nexus_prune_days', pruneDays);
 
             const settings = {
-                apiKey,
                 maxWindows: parseInt(maxWindows, 10) || 500,
                 pruneDays: parseInt(pruneDays, 10) || 7,
                 llmUrl: inLlmUrl ? inLlmUrl.value.trim() : 'http://localhost:11434',
@@ -1004,7 +1263,7 @@ class NexusApp {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-Nexus-Key': apiKey || 'nexus-local-dev-token'
+                    'X-Nexus-Key': 'nexus-local-dev-token'
                 },
                 body: JSON.stringify({ retention_hours: retentionHours })
             }).catch(() => {});
@@ -1034,11 +1293,9 @@ class NexusApp {
             .catch(() => {});
         try {
             const raw = localStorage.getItem('nexus_settings');
-            const apiKey = localStorage.getItem('nexus_api_key');
             const maxWin = localStorage.getItem('nexus_max_windows');
             const pruneDays = localStorage.getItem('nexus_prune_days');
 
-            const inApiKey = document.getElementById('inputApiKey');
             const inMaxWindows = document.getElementById('inputMaxWindows');
             const inPruneDays = document.getElementById('inputPruneDays');
             const inLlmUrl = document.getElementById('inputLlmUrl');
@@ -1048,13 +1305,11 @@ class NexusApp {
             const inFixed = document.getElementById('inputFixedThreshold');
             const inWarmup = document.getElementById('inputWarmup');
 
-            if (apiKey !== null && inApiKey) inApiKey.value = apiKey;
             if (maxWin !== null && inMaxWindows) inMaxWindows.value = maxWin;
             if (pruneDays !== null && inPruneDays) inPruneDays.value = pruneDays;
 
             if (raw) {
                 const s = JSON.parse(raw);
-                if (s.apiKey !== undefined && inApiKey && apiKey === null) inApiKey.value = s.apiKey;
                 if (s.maxWindows !== undefined && inMaxWindows && maxWin === null) inMaxWindows.value = s.maxWindows;
                 if (s.pruneDays !== undefined && inPruneDays && pruneDays === null) inPruneDays.value = s.pruneDays;
                 if (s.llmUrl && inLlmUrl) inLlmUrl.value = s.llmUrl;
@@ -1173,8 +1428,9 @@ class NexusApp {
 
     applyLabModeVisibility() {
         const labControls = document.querySelectorAll('.lab-only-control');
+        const showLabControls = Boolean(this.labMode && this.mode === 'SIMULATION');
         labControls.forEach(el => {
-            el.style.display = this.labMode ? '' : 'none';
+            el.style.display = showLabControls ? '' : 'none';
         });
     }
 
@@ -1202,256 +1458,789 @@ class NexusApp {
         }
     }
 
+    getDominantZScore(zList) {
+        let best = 0;
+        for (const raw of zList) {
+            const val = Number(raw);
+            if (Number.isFinite(val) && Math.abs(val) > Math.abs(best)) {
+                best = val;
+            }
+        }
+        return best;
+    }
+
+    getEffectiveLedgerTotal() {
+        if (this.allWindows.length > 0) {
+            return this.allWindows.length;
+        }
+        return this.ledgerTotalCount || 0;
+    }
+
+    updateLedgerPaginationControls() {
+        const total = this.getEffectiveLedgerTotal();
+        const totalPages = (this.ledgerPageSize === 0 || total === 0) ? 1 : Math.max(1, Math.ceil(total / this.ledgerPageSize));
+        const currentPage = (this.ledgerPageSize === 0) ? 1 : Math.min(totalPages, Math.floor(this.ledgerOffset / this.ledgerPageSize) + 1);
+
+        const inPageNum = document.getElementById('inputLedgerPageNum');
+        const elTotalPages = document.getElementById('ledgerTotalPages');
+        const btnFirst = document.getElementById('btnLedgerFirst');
+        const btnNewer = document.getElementById('btnLedgerNewer');
+        const btnOlder = document.getElementById('btnLedgerOlder');
+        const btnLast = document.getElementById('btnLedgerLast');
+
+        if (inPageNum) {
+            inPageNum.value = currentPage;
+            inPageNum.max = totalPages;
+            inPageNum.disabled = (this.ledgerPageSize === 0);
+        }
+        if (elTotalPages) {
+            elTotalPages.textContent = totalPages;
+        }
+
+        const isAll = (this.ledgerPageSize === 0);
+        if (btnFirst) btnFirst.disabled = isAll || currentPage <= 1;
+        if (btnNewer) btnNewer.disabled = isAll || currentPage <= 1;
+        if (btnOlder) btnOlder.disabled = isAll || currentPage >= totalPages;
+        if (btnLast) btnLast.disabled = isAll || currentPage >= totalPages;
+    }
+
+    buildTelemetryRowHtml(row, hiddenAttr = '') {
+        const zVal = Number(row.z_score ?? 0);
+        const isAnomaly = zVal >= 3.5 || row.state.includes('ANOMALY');
+        const zSign = zVal >= 0 ? '+' : '';
+        const rssiDisplay = (row.rssi === null || row.rssi === undefined || row.rssi === 0) ? '--' : `${row.rssi} dBm`;
+        let pillClass = 'pill-active';
+        if (row.state.includes('WARMUP')) pillClass = 'pill-warmup';
+        else if (isAnomaly) pillClass = 'pill-high';
+
+        return `<tr data-window-id="${row.window_id}"${hiddenAttr}><td class="font-mono">#${String(row.window_id).padStart(5, '0')}</td><td class="font-mono">${rssiDisplay}</td><td class="font-mono ${isAnomaly ? 'text-rose font-bold' : ''}">${zSign}${zVal.toFixed(2)} &sigma;</td><td class="font-mono">${row.deauth_rate} /win</td><td><span class="status-pill ${pillClass}">${row.state}</span></td></tr>`;
+    }
+
+    renderVirtualTelemetryWindow() {
+        if (!this._vscrollRows || !this.tableManager || !this.tableManager.telemetryTbody) return;
+        const tbody = this.tableManager.telemetryTbody;
+        const wrapper = document.querySelector('#telemetryTableContainer .table-scroll-wrapper');
+        const rows = this._vscrollRows;
+        const rowH = this._vscrollRowHeight || 22;
+        const scrollTop = wrapper ? wrapper.scrollTop : 0;
+        const clientHeight = (wrapper && wrapper.clientHeight > 0) ? wrapper.clientHeight : 450;
+
+        const startIdx = Math.max(0, Math.floor(scrollTop / rowH) - 10);
+        const endIdx = Math.min(rows.length, Math.ceil((scrollTop + clientHeight) / rowH) + 15);
+
+        const parts = [];
+        if (startIdx > 0) {
+            parts.push(`<tr class="vscroll-spacer"><td colspan="5" style="height:${startIdx * rowH}px;padding:0;border:none;"></td></tr>`);
+        }
+        for (let i = startIdx; i < endIdx; i++) {
+            parts.push(this.buildTelemetryRowHtml(rows[i]));
+        }
+        if (endIdx < rows.length) {
+            parts.push(`<tr class="vscroll-spacer"><td colspan="5" style="height:${(rows.length - endIdx) * rowH}px;padding:0;border:none;"></td></tr>`);
+        }
+        tbody.innerHTML = parts.join('');
+    }
+
+    renderTelemetryRowsBatch(rowsNewestFirst, onComplete = null) {
+        if (!this.tableManager || !this.tableManager.telemetryTbody) return;
+        const renderToken = (this._ledgerRenderToken = (this._ledgerRenderToken || 0) + 1);
+        const total = rowsNewestFirst.length;
+        this.tableManager.maxTelemetryRows = Math.max(500, total);
+        const tbody = this.tableManager.telemetryTbody;
+
+        if (total === 0) {
+            this._vscrollRows = null;
+            tbody.innerHTML = '';
+            if (typeof onComplete === 'function') onComplete();
+            return;
+        }
+
+        const hasFilter = (this.tableManager.windowFilterStart !== null && this.tableManager.windowFilterEnd !== null);
+        if (this.ledgerPageSize === 0 && total > 150 && !hasFilter) {
+            this._vscrollRows = rowsNewestFirst;
+            this.renderVirtualTelemetryWindow();
+            const firstDataRow = tbody.querySelector('tr:not(.vscroll-spacer)');
+            if (firstDataRow) {
+                const measuredH = firstDataRow.getBoundingClientRect().height;
+                if (measuredH > 0) {
+                    this._vscrollRowHeight = measuredH;
+                }
+            }
+            if (typeof onComplete === 'function') onComplete();
+            return;
+        }
+
+        this._vscrollRows = null;
+        tbody.innerHTML = '';
+
+        const filterStart = this.tableManager.windowFilterStart;
+        const filterEnd = this.tableManager.windowFilterEnd;
+        const pageInfo = document.getElementById('ledgerPageInfo');
+        const chunkSize = 250;
+
+        const buildChunkHtml = (startIdx, endIdx) => {
+            const parts = new Array(endIdx - startIdx);
+            for (let i = startIdx; i < endIdx; i++) {
+                const row = rowsNewestFirst[i];
+                const hiddenAttr = (hasFilter && (row.window_id < filterStart || row.window_id > filterEnd))
+                    ? ' style="display: none;"'
+                    : '';
+                parts[i - startIdx] = this.buildTelemetryRowHtml(row, hiddenAttr);
+            }
+            return parts.join('');
+        };
+
+        const firstEnd = Math.min(chunkSize, total);
+        tbody.insertAdjacentHTML('beforeend', buildChunkHtml(0, firstEnd));
+
+        if (firstEnd >= total) {
+            if (typeof onComplete === 'function') onComplete();
+            return;
+        }
+
+        if (pageInfo) {
+            pageInfo.textContent = `Rendering ${firstEnd}/${total} windows...`;
+        }
+
+        let cursor = firstEnd;
+        const stepChunk = () => {
+            if (this._ledgerRenderToken !== renderToken) return;
+            const nextEnd = Math.min(cursor + chunkSize, total);
+            tbody.insertAdjacentHTML('beforeend', buildChunkHtml(cursor, nextEnd));
+            cursor = nextEnd;
+
+            if (cursor < total) {
+                if (pageInfo) {
+                    pageInfo.textContent = `Rendering ${cursor}/${total} windows...`;
+                }
+                requestAnimationFrame(stepChunk);
+            } else if (typeof onComplete === 'function') {
+                onComplete();
+            }
+        };
+        requestAnimationFrame(stepChunk);
+    }
+
+    renderTelemetryPage(offset = 0) {
+        if (!this.tableManager || !this.tableManager.telemetryTbody) return false;
+        const total = this.allWindows.length;
+        const pageInfo = document.getElementById('ledgerPageInfo');
+        if (total === 0) {
+            this.tableManager.telemetryTbody.innerHTML = '';
+            if (pageInfo) pageInfo.textContent = 'No windows loaded';
+            this.updateLedgerPaginationControls();
+            return false;
+        }
+
+        const pageSize = this.ledgerPageSize;
+        if (pageSize > 0 && offset >= total) {
+            offset = Math.max(0, Math.floor((total - 1) / pageSize) * pageSize);
+            this.ledgerOffset = offset;
+        }
+        const endIdx = pageSize === 0 ? total : Math.max(0, total - offset);
+        const startIdx = pageSize === 0 ? 0 : Math.max(0, endIdx - pageSize);
+        if (startIdx >= endIdx) return false;
+
+        const rowsNewestFirst = [];
+        for (let idx = endIdx - 1; idx >= startIdx; idx--) {
+            const w = this.allWindows[idx];
+            const winId = w.window_id ?? 0;
+            const payload = w.payload || {};
+            const deauth = payload.deauth ?? 0;
+            const rssi = payload.rssi ?? null;
+            const dominantZ = w.dominant_z ?? 0;
+            let winState = winId >= this.warmupWindows ? 'ACTIVE' : `WARMUP [${winId}/${this.warmupWindows}]`;
+            if (w.flag_nexus) winState = 'ANOMALY';
+            rowsNewestFirst.push({
+                window_id: winId,
+                rssi: rssi,
+                z_score: dominantZ,
+                deauth_rate: deauth,
+                state: winState
+            });
+        }
+
+        const latestId = String(this.allWindows[total - 1].window_id ?? 0).padStart(5, '0');
+        const updatePageInfo = () => {
+            if (pageInfo) {
+                if (pageSize === 0 || rowsNewestFirst.length === total) {
+                    pageInfo.textContent = `Showing all ${total} windows (Latest #${latestId})`;
+                } else {
+                    const startRow = offset + 1;
+                    const endRow = offset + rowsNewestFirst.length;
+                    pageInfo.textContent = `Showing rows ${startRow}–${endRow} of ${total} (Latest #${latestId})`;
+                }
+            }
+            this.updateLedgerPaginationControls();
+        };
+
+        this.renderTelemetryRowsBatch(rowsNewestFirst, updatePageInfo);
+        this.updateLedgerPaginationControls();
+        return true;
+    }
+
     async loadTelemetryPage(offset = 0) {
         if (!this.tableManager || !this.tableManager.telemetryTbody) return;
+        const pageToken = (this._ledgerPageToken = (this._ledgerPageToken || 0) + 1);
+        if (this._ledgerPageAbortController) {
+            this._ledgerPageAbortController.abort();
+            this._ledgerPageAbortController = null;
+        }
+
+        const pageSize = this.ledgerPageSize;
+        const totalInMem = this.allWindows.length;
+        const canServeFromMemory = totalInMem > 0 && (
+            (pageSize === 0 && (this.allWindowsHydratedAll || offset === 0)) ||
+            (pageSize > 0 && offset < totalInMem && ((totalInMem - offset) >= pageSize || this.allWindowsHydratedAll))
+        );
+        if (canServeFromMemory && this.renderTelemetryPage(offset)) {
+            return;
+        }
+
         const apiBase = window.location.port === '8000' ? '' : 'http://127.0.0.1:8000';
         const modeParam = (this.mode || 'SIMULATION').toLowerCase();
         const pageInfo = document.getElementById('ledgerPageInfo');
+        this._ledgerPageAbortController = new AbortController();
+
+        const fallbackToLastLoadedPage = () => {
+            if (this.allWindows.length > 0 && pageSize > 0) {
+                const clampedOffset = Math.max(0, Math.floor((Math.max(this.allWindows.length, 1) - 1) / pageSize) * pageSize);
+                this.ledgerOffset = clampedOffset;
+                this.renderTelemetryPage(clampedOffset);
+            }
+        };
 
         try {
-            const res = await fetch(`${apiBase}/api/telemetry/recent?mode=${modeParam}&limit=${this.ledgerPageSize}&offset=${offset}`);
-            if (!res.ok) return;
-
-            const totalHeader = res.headers.get('X-Total-Count');
-            const windows = await res.json();
-            if (!Array.isArray(windows) || windows.length === 0) {
-                if (offset > 0) {
-                    this.ledgerOffset = Math.max(0, offset - this.ledgerPageSize);
-                }
-                if (pageInfo) pageInfo.textContent = 'End of SQLite archive reached';
+            const res = await fetch(
+                `${apiBase}/api/telemetry/recent?mode=${modeParam}&limit=${pageSize}&offset=${offset}&compact=1`,
+                { signal: this._ledgerPageAbortController.signal }
+            );
+            if (this._ledgerPageToken !== pageToken) return;
+            if (!res.ok) {
+                fallbackToLastLoadedPage();
                 return;
             }
 
-            // Sort ascending so insertBefore(firstChild) places newest at the top
-            windows.sort((a, b) => (a.window_id ?? a.id ?? 0) - (b.window_id ?? b.id ?? 0));
+            const totalHeader = res.headers.get('X-Total-Count');
+            const totalHdr = parseInt(totalHeader || '0', 10);
+            if (Number.isFinite(totalHdr) && totalHdr > 0) this.ledgerTotalCount = totalHdr;
+            const windows = await res.json();
+            if (this._ledgerPageToken !== pageToken) return;
+            if (!Array.isArray(windows) || windows.length === 0) {
+                if (this.allWindows.length > 0 && pageSize > 0) {
+                    fallbackToLastLoadedPage();
+                } else {
+                    if (offset > 0 && pageSize > 0) {
+                        this.ledgerOffset = Math.max(0, offset - pageSize);
+                    }
+                    if (pageInfo) pageInfo.textContent = 'End of SQLite archive reached';
+                }
+                return;
+            }
 
-            this.tableManager.maxTelemetryRows = Math.max(500, windows.length);
-            this.tableManager.telemetryTbody.innerHTML = '';
+            // Sort descending so newest is at the top of the table
+            windows.sort((a, b) => (b.window_id ?? b.id ?? 0) - (a.window_id ?? a.id ?? 0));
 
-            for (const w of windows) {
+            const rowsNewestFirst = windows.map(w => {
                 const winId = w.window_id ?? w.id ?? 0;
                 const deauth = w.deauth_count ?? w.deauth ?? 0;
-                const rssi = w.rssi_avg ?? w.rssi ?? -68;
-                const zDeauth = Number(w.z_deauth ?? 0);
+                const rawRssi = w.rssi_avg ?? w.rssi;
+                const isSimRow = (w.data_source ? String(w.data_source).toLowerCase() === 'simulation' : this.mode === 'SIMULATION');
+                const rssi = (rawRssi !== undefined && rawRssi !== null && rawRssi !== 0) ? rawRssi : (isSimRow ? -68 : null);
+                const dominantZ = this.getDominantZScore([w.z_deauth, w.z_mgmt, w.z_ble, w.z_rogue]);
                 let winState = winId >= this.warmupWindows ? 'ACTIVE' : `WARMUP [${winId}/${this.warmupWindows}]`;
                 if (w.flag_nexus) winState = 'ANOMALY';
-
-                this.tableManager.addTelemetryRow({
+                return {
                     window_id: winId,
                     rssi: rssi,
-                    z_score: zDeauth,
+                    z_score: dominantZ,
                     deauth_rate: deauth,
                     state: winState
-                });
+                };
+            });
+
+            const maxId = String(windows[0].window_id ?? windows[0].id ?? 0).padStart(5, '0');
+            const minId = String(windows[windows.length - 1].window_id ?? windows[windows.length - 1].id ?? 0).padStart(5, '0');
+            const totalSuffix = totalHeader ? ` of ${totalHeader}` : '';
+            this.renderTelemetryRowsBatch(rowsNewestFirst, () => {
+                if (pageInfo) {
+                    pageInfo.textContent = pageSize === 0
+                        ? `Showing all ${windows.length} windows (Latest #${maxId})`
+                        : `Showing Windows #${minId} – #${maxId} (Offset ${offset}${totalSuffix})`;
+                }
+                this.updateLedgerPaginationControls();
+            });
+        } catch (e) {
+            if (e && e.name === 'AbortError') return;
+            fallbackToLastLoadedPage();
+            if (pageInfo && this.allWindows.length === 0) pageInfo.textContent = 'Backend offline — unable to load archive page';
+        } finally {
+            if (this._ledgerPageToken === pageToken) {
+                this._ledgerPageAbortController = null;
+                this.updateLedgerPaginationControls();
             }
+        }
+    }
+
+    normalizeHydratedWindow(w, mode) {
+        const deauth = Number(w.deauth_count ?? w.deauth ?? 0);
+        const mgmt   = Number(w.mgmt_count   ?? w.mgmt   ?? 0);
+        const ble    = Number(w.ble_count    ?? w.ble    ?? 0);
+        const rogue  = Number(w.rogue_count  ?? w.rogue  ?? 0);
+        const nfc    = Number(w.nfc_count    ?? w.nfc    ?? 0);
+        const rawRssi = w.rssi_avg ?? w.rssi;
+        const isSimRow = (w.data_source ? String(w.data_source).toLowerCase() === 'simulation' : mode === 'SIMULATION');
+        const rssi   = (rawRssi !== undefined && rawRssi !== null && rawRssi !== 0) ? rawRssi : (isSimRow ? -68 : null);
+        const winId  = w.window_id     ?? w.id     ?? 0;
+
+        const zDeauth = w.z_deauth ?? 0;
+        const zMgmt   = w.z_mgmt   ?? 0;
+        const zBle    = w.z_ble    ?? 0;
+        const zRogue  = w.z_rogue  ?? 0;
+        const dominantZ = this.getDominantZScore([zDeauth, zMgmt, zBle, zRogue]);
+
+        return {
+            window_id: winId,
+            epoch_ms: w.epoch_ms || Date.now(),
+            data_source: w.data_source || mode.toLowerCase(),
+            payload: { deauth, mgmt, ble, rogue, nfc, rssi },
+            dominant_z: dominantZ,
+            is_attack_labelled: w.is_attack_labelled || 0,
+            flag_fixed: Boolean(w.flag_fixed),
+            flag_adaptive: Boolean(w.flag_adaptive),
+            flag_nexus: Boolean(w.flag_nexus)
+        };
+    }
+
+    buildArchiveRangeQueryParams() {
+        const startWinEl = document.getElementById('inputRangeStartWin');
+        const endWinEl = document.getElementById('inputRangeEndWin');
+        const startDtEl = document.getElementById('inputRangeStartDt');
+        const endDtEl = document.getElementById('inputRangeEndDt');
+
+        const startWin = startWinEl && startWinEl.value.trim() !== '' ? parseInt(startWinEl.value.trim(), 10) : null;
+        const endWin = endWinEl && endWinEl.value.trim() !== '' ? parseInt(endWinEl.value.trim(), 10) : null;
+
+        const activeMode = (localStorage.getItem('nexus_active_mode') || this.mode || 'simulation').toLowerCase();
+
+        if (startWin !== null && !isNaN(startWin) && endWin !== null && !isNaN(endWin)) {
+            const params = new URLSearchParams();
+            params.set('mode', activeMode);
+            params.set('start_win', String(Math.min(startWin, endWin)));
+            params.set('end_win', String(Math.max(startWin, endWin)));
+            return params;
+        }
+
+        const startDt = startDtEl && startDtEl.value ? new Date(startDtEl.value).getTime() : null;
+        const endDt = endDtEl && endDtEl.value ? new Date(endDtEl.value).getTime() : null;
+
+        if (startDt !== null && !isNaN(startDt) && endDt !== null && !isNaN(endDt)) {
+            const params = new URLSearchParams();
+            params.set('mode', activeMode);
+            params.set('start_epoch_ms', String(Math.min(startDt, endDt)));
+            params.set('end_epoch_ms', String(Math.max(startDt, endDt)));
+            return params;
+        }
+
+        return null;
+    }
+
+    rebuildChartFromWindows(windows) {
+        if (!this.chart || typeof this.chart.addMultiPoint !== 'function') return;
+        this.chart.clear();
+        const maxWinCap = parseInt(document.getElementById('inputMaxWindows')?.value || '500', 10) || 500;
+        const chartCap = Math.min(windows.length, Math.min(maxWinCap, 500));
+        const chartStartIdx = Math.max(0, windows.length - chartCap);
+
+        for (let idx = chartStartIdx; idx < windows.length; idx++) {
+            const w = windows[idx];
+            const p = w.payload || {};
+            const dominantZ = Number(w.dominant_z ?? 0);
+            const isFlagged = Math.abs(dominantZ) > this.zThreshold || Boolean(w.flag_nexus);
+            this.chart.addMultiPoint({
+                window_id: w.window_id,
+                is_attack_labelled: w.is_attack_labelled || 0,
+                signals: {
+                    deauth: { observed: p.deauth ?? 0, mean: p.deauth ?? 0, sd: 1.0, flagged: isFlagged, z: dominantZ },
+                    mgmt:   { observed: p.mgmt ?? 0,   mean: p.mgmt ?? 0,   sd: 4.0, flagged: isFlagged, z: dominantZ },
+                    ble:    { observed: p.ble ?? 0,    mean: p.ble ?? 0,    sd: 4.0, flagged: isFlagged, z: dominantZ },
+                    rogue:  { observed: p.rogue ?? 0,  mean: 0,             sd: 0.5, flagged: isFlagged, z: dominantZ }
+                }
+            });
+        }
+        this.chart.render();
+    }
+
+    async runPhase2HistoryAppend(mode, depth, hydrateToken, signal = null) {
+        if (depth > 0 && depth <= 100) return;
+        this._phase2Loading = true;
+        this.updateLedgerPaginationControls();
+        try {
+            const apiBase = this.getApiBase();
+            const pageInfo = document.getElementById('ledgerPageInfo');
+            const fetchLimit = (depth === 0 || isNaN(depth)) ? 0 : Math.max(0, depth - 100);
+            const activeSignal = signal || (this._hydrateAbortController ? this._hydrateAbortController.signal : null);
 
             if (pageInfo) {
-                const minId = String(windows[0].window_id ?? windows[0].id ?? 0).padStart(5, '0');
-                const maxId = String(windows[windows.length - 1].window_id ?? windows[windows.length - 1].id ?? 0).padStart(5, '0');
-                const totalSuffix = totalHeader ? ` of ${totalHeader}` : '';
-                pageInfo.textContent = `Showing Windows #${minId} – #${maxId} (SQLite Offset: ${offset}${totalSuffix})`;
+                pageInfo.textContent = `Loading older archive (${this.allWindows.length} loaded)...`;
             }
-        } catch (e) {
-            if (pageInfo) pageInfo.textContent = 'Backend offline — unable to load archive page';
+
+            let olderWindows = null;
+            try {
+                const fetchOpts = activeSignal ? { signal: activeSignal } : {};
+                const res = await fetch(`${apiBase}/api/telemetry/recent?mode=${mode.toLowerCase()}&limit=${fetchLimit}&offset=100&compact=1`, fetchOpts);
+                if (!res.ok) return;
+                olderWindows = await res.json();
+            } catch (e) {
+                if (e && e.name === 'AbortError') return;
+                return;
+            }
+
+            if (this._hydrateToken !== hydrateToken) return;
+
+            if (Array.isArray(olderWindows) && olderWindows.length > 0) {
+                const newRecords = olderWindows.map(w => this.normalizeHydratedWindow(w, mode));
+                newRecords.sort((a, b) => a.window_id - b.window_id);
+
+                const existingIds = new Set(this.allWindows.map(w => w.window_id));
+                const uniqueOlder = newRecords.filter(w => !existingIds.has(w.window_id));
+
+                if (uniqueOlder.length > 0) {
+                    this.allWindows = uniqueOlder.concat(this.allWindows);
+                }
+            }
+
+            const telemetryPanel = document.getElementById('panel-telemetry');
+            const isTelemetryActive = Boolean(
+                telemetryPanel && (telemetryPanel.classList.contains('active') || telemetryPanel.style.display === 'flex')
+            );
+            if (isTelemetryActive) {
+                this.renderTelemetryPage(this.ledgerOffset);
+            } else {
+                this.telemetryTableDirty = true;
+            }
+            this.syncAnomalyAlertsLogFromWindows();
+
+            if (this._announcePhase2Complete) {
+                this._announcePhase2Complete = false;
+                if (this.opsConsole) {
+                    this.opsConsole.showToast('HYDRATION', `Reloaded ${this.allWindows.length} windows from backend storage.`, 'success');
+                }
+            }
+        } finally {
+            this._phase2Loading = false;
+            this.updateLedgerPaginationControls();
         }
+    }
+
+    syncAnomalyAlertsLogFromWindows() {
+        if (!this.tableManager || typeof this.tableManager.renderAlertsBatch !== 'function') return;
+        const anomalyAlerts = [];
+        for (let idx = this.allWindows.length - 1; idx >= 0; idx--) {
+            const w = this.allWindows[idx];
+            if (!w || !w.flag_nexus) continue;
+            const p = w.payload || {};
+            const deauth = p.deauth ?? 0;
+            const mgmt = p.mgmt ?? 0;
+            const ble = p.ble ?? 0;
+            const rogue = p.rogue ?? 0;
+            const z = Number(w.dominant_z ?? 0);
+            const absZ = Math.abs(z);
+
+            const type = rogue > 0
+                ? 'Rogue AP / Evil Twin'
+                : (deauth >= 5 ? 'Deauth Burst Anomaly' : 'Multi-Signal Statistical Anomaly');
+            const severity = absZ >= 8 ? 'high' : (absZ >= 4.5 ? 'medium' : 'low');
+            const confidence = Math.max(0.55, Math.min(0.99, 0.55 + (absZ / 20)));
+
+            anomalyAlerts.push({
+                id: `EV-${String(w.window_id).padStart(5, '0')}`,
+                window: w.window_id,
+                type,
+                severity,
+                confidence,
+                deauth,
+                mgmt,
+                ble,
+                rogue,
+                z_score: z,
+                explanation: `Hydrated anomaly at window #${w.window_id} (dominant Z=${z.toFixed(2)}\u03C3).`
+            });
+        }
+        this.tableManager.renderAlertsBatch(anomalyAlerts);
     }
 
     async hydrateFromBackend(explicitMode = null) {
         const mode = (explicitMode || localStorage.getItem('nexus_active_mode') || 'SIMULATION').toUpperCase();
         const depth = parseInt(localStorage.getItem('nexus_reload_depth') || '100', 10);
-        const apiBase = window.location.port === '8000' ? '' : 'http://127.0.0.1:8000';
+        const apiBase = this.getApiBase();
         this.ledgerOffset = 0;
+        this.allWindowsHydratedAll = (depth === 0 || isNaN(depth));
+        this._phase2Loading = (depth === 0 || isNaN(depth) || depth > 100);
+        let phase2Launched = false;
         const pageInfo = document.getElementById('ledgerPageInfo');
-        if (pageInfo) pageInfo.textContent = 'Showing latest windows in memory';
-
-        // Clear stale state before hydrating (prevents duplicate rows and stale attack overlays on reload)
-        this.syntheticBurstRemaining = 0;
-        this.syntheticBurstType = null;
-        this.activeAttackLabelling = false;
-        this.allWindows = [];
-        if (this.chart) this.chart.clear();
-        if (this.tableManager && typeof this.tableManager.clear === 'function') this.tableManager.clear();
-
-        // Hydrate telemetry windows
-        try {
-            const limitParam = `&limit=${isNaN(depth) ? 100 : depth}`;
-            const telRes = await fetch(`${apiBase}/api/telemetry/recent?mode=${mode.toLowerCase()}${limitParam}`);
-            if (telRes.ok) {
-                const windows = await telRes.json();
-                if (Array.isArray(windows) && windows.length > 0) {
-                    if (this.tableManager) {
-                        this.tableManager.maxTelemetryRows = Math.max(500, windows.length);
-                    }
-                    windows.sort((a, b) => (a.window_id ?? a.id ?? 0) - (b.window_id ?? b.id ?? 0));
-                    for (const w of windows) {
-                        const deauth = Number(w.deauth_count ?? w.deauth ?? 0);
-                        const mgmt   = Number(w.mgmt_count   ?? w.mgmt   ?? 0);
-                        const ble    = Number(w.ble_count    ?? w.ble    ?? 0);
-                        const rogue  = Number(w.rogue_count  ?? w.rogue  ?? 0);
-                        const nfc    = Number(w.nfc_count    ?? w.nfc    ?? 0);
-                        const rssi   = w.rssi_avg      ?? w.rssi   ?? -68;
-                        const winId  = w.window_id     ?? w.id     ?? 0;
-
-                        const zDeauth = w.z_deauth ?? 0;
-                        const zMgmt   = w.z_mgmt   ?? 0;
-                        const zBle    = w.z_ble    ?? 0;
-                        const zRogue  = w.z_rogue  ?? 0;
-
-                        const meanDeauth = w.ewma_deauth_mean ?? 0;
-
-                        const windowRecord = {
-                            window_id: winId,
-                            epoch_ms: w.epoch_ms || Date.now(),
-                            data_source: w.data_source || mode.toLowerCase(),
-                            payload: { deauth, mgmt, ble, rogue, nfc, rssi },
-                            is_attack_labelled: w.is_attack_labelled || 0,
-                            flag_fixed: Boolean(w.flag_fixed),
-                            flag_adaptive: Boolean(w.flag_adaptive),
-                            flag_nexus: Boolean(w.flag_nexus)
-                        };
-                        this.allWindows.push(windowRecord);
-        const maxWinCap = parseInt(document.getElementById('inputMaxWindows')?.value || '500', 10) || 500;
-        if (this.allWindows.length > maxWinCap) {
-            this.allWindows.shift();
+        if (pageInfo) {
+            pageInfo.textContent = `Loading ${depth === 0 || isNaN(depth) ? 'all stored' : depth} windows...`;
         }
 
-                        if (this.chart && typeof this.chart.addMultiPoint === 'function') {
+        const wasRunning = (mode === 'SIMULATION' && Boolean(this.running));
+        if (wasRunning && typeof this.stopSimulation === 'function') {
+            this.stopSimulation();
+        }
+
+        this._hydrateToken = (this._hydrateToken || 0) + 1;
+        const currentHydrateToken = this._hydrateToken;
+
+        if (this._hydrateAbortController) {
+            this._hydrateAbortController.abort();
+        }
+        this._hydrateAbortController = new AbortController();
+        const signal = this._hydrateAbortController.signal;
+
+        let resolveInitialHydrate = null;
+        this._initialHydratePromise = new Promise(resolve => {
+            resolveInitialHydrate = resolve;
+        });
+
+        try {
+            // Phase 1 (Immediate Fast Boot): Fetch limit=100 (or depth if <100) in parallel with incidents
+            const phase1Limit = (depth > 0 && depth < 100) ? depth : 100;
+            const telPromise = fetch(`${apiBase}/api/telemetry/recent?mode=${mode.toLowerCase()}&limit=${phase1Limit}&compact=1`, { signal })
+                .then(async (telRes) => {
+                    if (!telRes.ok) return;
+                    const totalHdr = parseInt(telRes.headers.get('X-Total-Count') || '0', 10);
+                    if (Number.isFinite(totalHdr) && totalHdr > 0) this.ledgerTotalCount = totalHdr;
+                    const windows = await telRes.json();
+                    if (!Array.isArray(windows) || this._hydrateToken !== currentHydrateToken) return;
+
+                    // Existing rows stay visible until Phase 1 data resolves!
+                    this._ledgerRenderToken = (this._ledgerRenderToken || 0) + 1;
+                    this.syntheticBurstRemaining = 0;
+                    this.syntheticBurstType = null;
+                    this.activeAttackLabelling = false;
+                    this.allWindows = [];
+                    if (this.chart) this.chart.clear();
+                    if (this.tableManager && typeof this.tableManager.clear === 'function') {
+                        this.tableManager.clear();
+                    }
+
+                    if (windows.length === 0) {
+                        this.ledgerTotalCount = 0;
+                        if (pageInfo) {
+                            pageInfo.textContent = mode === 'LIVE' ? 'No live hardware windows recorded yet' : 'No windows recorded in storage';
+                        }
+                        this.telemetryTableDirty = false;
+                        this.updateLedgerPaginationControls();
+                        return;
+                    }
+
+                    windows.sort((a, b) => (a.window_id ?? a.id ?? 0) - (b.window_id ?? b.id ?? 0));
+                    const maxWinCap = parseInt(document.getElementById('inputMaxWindows')?.value || '500', 10) || 500;
+                    const chartCap = Math.min(windows.length, Math.min(maxWinCap, 500));
+                    const chartStartIdx = Math.max(0, windows.length - chartCap);
+
+                    for (let idx = 0; idx < windows.length; idx++) {
+                        const w = windows[idx];
+                        const windowRecord = this.normalizeHydratedWindow(w, mode);
+                        this.allWindows.push(windowRecord);
+
+                        if (idx >= chartStartIdx && this.chart && typeof this.chart.addMultiPoint === 'function') {
+                            const p = windowRecord.payload || {};
+                            const meanDeauth = w.ewma_deauth_mean ?? 0;
+                            const zDeauth = w.z_deauth ?? 0;
+                            const zMgmt   = w.z_mgmt   ?? 0;
+                            const zBle    = w.z_ble    ?? 0;
+                            const zRogue  = w.z_rogue  ?? 0;
                             this.chart.addMultiPoint({
-                                window_id: winId,
+                                window_id: windowRecord.window_id,
                                 is_attack_labelled: 0,
                                 signals: {
-                                    deauth: { observed: deauth, mean: meanDeauth, sd: 1.0, flagged: Math.abs(zDeauth) > this.zThreshold, z: zDeauth },
-                                    mgmt:   { observed: mgmt,   mean: mgmt,       sd: 4.0, flagged: Math.abs(zMgmt) > this.zThreshold,   z: zMgmt },
-                                    ble:    { observed: ble,     mean: ble,        sd: 4.0, flagged: Math.abs(zBle) > this.zThreshold,     z: zBle },
-                                    rogue:  { observed: rogue,   mean: 0,          sd: 0.5, flagged: Math.abs(zRogue) > this.zThreshold,   z: zRogue }
+                                    deauth: { observed: p.deauth ?? 0, mean: meanDeauth, sd: 1.0, flagged: Math.abs(zDeauth) > this.zThreshold, z: zDeauth },
+                                    mgmt:   { observed: p.mgmt ?? 0,   mean: p.mgmt ?? 0, sd: 4.0, flagged: Math.abs(zMgmt) > this.zThreshold,   z: zMgmt },
+                                    ble:    { observed: p.ble ?? 0,    mean: p.ble ?? 0,  sd: 4.0, flagged: Math.abs(zBle) > this.zThreshold,     z: zBle },
+                                    rogue:  { observed: p.rogue ?? 0,  mean: 0,           sd: 0.5, flagged: Math.abs(zRogue) > this.zThreshold,   z: zRogue }
                                 }
                             });
                         }
+                    }
 
-                        if (this.tableManager && typeof this.tableManager.addTelemetryRow === 'function') {
-                            let winState = winId >= this.warmupWindows ? 'ACTIVE' : `WARMUP [${winId}/${this.warmupWindows}]`;
-                            if (w.flag_nexus) winState = 'ANOMALY';
-                            this.tableManager.addTelemetryRow({
-                                window_id: winId,
-                                rssi: rssi,
-                                z_score: zDeauth,
-                                deauth_rate: deauth,
-                                state: winState
-                            });
+                    // Render chart immediately after telemetry resolves without waiting for secondary panels
+                    requestAnimationFrame(() => {
+                        if (this.chart) {
+                            this.chart.resize();
+                            this.chart.render();
                         }
+                    });
+
+                    const telemetryPanel = document.getElementById('panel-telemetry');
+                    const isTelemetryActive = Boolean(
+                        telemetryPanel && (telemetryPanel.classList.contains('active') || getComputedStyle(telemetryPanel).display !== 'none')
+                    );
+                    if (isTelemetryActive) {
+                        this.telemetryTableDirty = false;
+                        this.renderTelemetryPage(0);
+                    } else {
+                        this.telemetryTableDirty = true;
                     }
-                    const lastWin = windows[windows.length - 1];
-                    if (lastWin.window_id !== undefined) {
-                        this.windowCount = lastWin.window_id;
-                        this.isWarmup = this.windowCount < this.warmupWindows;
-                    }
+                    this.syncAnomalyAlertsLogFromWindows();
+
+                    const maxLoadedWin = windows.reduce((maxId, w) => {
+                        const wid = Number(w.window_id ?? w.id ?? 0);
+                        return Number.isFinite(wid) && wid > maxId ? wid : maxId;
+                    }, 0);
+                    this.windowCount = Math.max(this.windowCount, maxLoadedWin);
+                    this.isWarmup = this.windowCount < this.warmupWindows;
                     this.updateOperationalKpis();
                     this.updateNodeHealthCard();
                     if (this.opsConsole && typeof this.opsConsole.refreshViews === 'function') {
                         this.opsConsole.refreshViews();
                     }
-                }
-            }
-        } catch (e) {
-            // Backend offline; continue with empty state
-        }
+                })
+                .catch((err) => {
+                    if (err && err.name === 'AbortError') return;
+                })
+                .finally(() => {
+                    if (resolveInitialHydrate) {
+                        resolveInitialHydrate();
+                        resolveInitialHydrate = null;
+                    }
+                });
 
-        // Hydrate incidents
-        try {
-            const incRes = await fetch(`${apiBase}/api/incidents?mode=${mode.toLowerCase()}`);
-            if (incRes.ok) {
-                const incData = await incRes.json();
-                const incList = Array.isArray(incData)
-                    ? incData
-                    : (Array.isArray(incData.active_incidents) ? incData.active_incidents : []);
+            const incPromise = fetch(`${apiBase}/api/incidents?mode=${mode.toLowerCase()}`, { signal })
+                .then(async (incRes) => {
+                    if (!incRes.ok) return;
+                    const incData = await incRes.json();
+                    const incList = Array.isArray(incData)
+                        ? incData
+                        : (Array.isArray(incData.active_incidents) ? incData.active_incidents : []);
 
-                if (this.incidentManager && incList.length > 0) {
-                    const normalizedIncidents = incList.map(inc => {
-                        let remSteps = [0];
-                        if (Array.isArray(inc.remediation_steps)) {
-                            remSteps = inc.remediation_steps;
-                        } else if (typeof inc.remediation_steps === 'string') {
-                            try {
-                                remSteps = JSON.parse(inc.remediation_steps || '[0]');
-                            } catch (e) {
-                                remSteps = [0];
+                    if (this.incidentManager && incList.length > 0 && this._hydrateToken === currentHydrateToken) {
+                        const normalizedIncidents = incList.map(inc => {
+                            let remSteps = [0];
+                            if (Array.isArray(inc.remediation_steps)) {
+                                remSteps = inc.remediation_steps;
+                            } else if (typeof inc.remediation_steps === 'string') {
+                                try {
+                                    remSteps = JSON.parse(inc.remediation_steps || '[0]');
+                                } catch (e) {
+                                    remSteps = [0];
+                                }
                             }
+                            const sevUpper = String(inc.severity || 'HIGH').toUpperCase();
+                            const resolvedWin = inc.start_window ?? inc.window_id ?? '--';
+                            return {
+                                ...inc,
+                                id: inc.incident_id || inc.id,
+                                db_id: inc.id,
+                                type: inc.type || inc.title || inc.event_type || inc.primary_type || 'Wireless Anomaly',
+                                type_key: inc.type_key || inc.primary_type || 'deauth',
+                                start_window: resolvedWin,
+                                window_id: inc.window_id ?? inc.start_window ?? '--',
+                                time: inc.start_epoch_ms ? new Date(inc.start_epoch_ms).toLocaleString(undefined, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : (inc.time || 'Recorded'),
+                                severity: sevUpper,
+                                status: String(inc.status || 'OPEN').toUpperCase(),
+                                confidence: (inc.confidence !== undefined && inc.confidence !== null) ? Number(inc.confidence) : null,
+                                mitre: inc.mitre || (inc.mitre_technique_id ? {
+                                    id: inc.mitre_technique_id,
+                                    name: inc.mitre_technique_name || 'Wireless Attack',
+                                    tactic: inc.mitre_tactic || 'Impact'
+                                } : null),
+                                remediation_steps: remSteps
+                            };
+                        });
+                        this.incidentManager.incidents = normalizedIncidents;
+                        if (typeof this.incidentManager.syncCounterFromIncidents === 'function') {
+                            this.incidentManager.syncCounterFromIncidents();
                         }
-                        const sevUpper = String(inc.severity || 'HIGH').toUpperCase();
-                        const fallbackConf = sevUpper === 'HIGH' ? 0.90 : (sevUpper === 'MEDIUM' ? 0.78 : (sevUpper === 'LOW' ? 0.65 : null));
-                        const resolvedWin = inc.start_window ?? inc.window_id ?? '--';
-                        return {
-                            ...inc,
-                            id: inc.incident_id || inc.id,
-                            db_id: inc.id,
-                            type: inc.type || inc.title || inc.event_type || inc.primary_type || 'Wireless Anomaly',
-                            type_key: inc.type_key || inc.primary_type || 'deauth',
-                            start_window: resolvedWin,
-                            window_id: inc.window_id ?? inc.start_window ?? '--',
-                            time: inc.time || (inc.start_epoch_ms ? new Date(inc.start_epoch_ms).toLocaleTimeString() : 'Recorded'),
-                            severity: sevUpper,
-                            status: String(inc.status || 'OPEN').toUpperCase(),
-                            confidence: typeof inc.confidence === 'number' ? inc.confidence : fallbackConf,
-                            mitre: inc.mitre || (inc.mitre_technique_id ? {
-                                id: inc.mitre_technique_id,
-                                name: inc.mitre_technique_name || 'Wireless Attack',
-                                tactic: inc.mitre_tactic || 'Impact'
-                            } : null),
-                            remediation_steps: remSteps
-                        };
-                    });
-                    this.incidentManager.incidents = normalizedIncidents;
-                    if (typeof this.incidentManager.syncCounterFromIncidents === 'function') {
-                        this.incidentManager.syncCounterFromIncidents();
+                        this.incidentManager.renderIncidentsTable();
+                        this.incidentManager.updateKpiCard();
                     }
-                    this.incidentManager.renderIncidentsTable();
-                    this.incidentManager.updateKpiCard();
-                }
-            }
-        } catch (e) {
-            // Backend offline; continue with empty state
-        }
+                })
+                .catch((err) => {
+                    if (err && err.name === 'AbortError') return;
+                });
 
-        // Hydrate hardware whitelist (LIVE mode only)
-        if (mode === 'LIVE') {
-            try {
-                const wlRes = await fetch(`${apiBase}/api/hardware/whitelist`);
-                if (wlRes.ok) {
-                    const wlData = await wlRes.json();
-                    if (Array.isArray(wlData)) {
-                        this.nvsWhitelist = wlData;
-                        this.renderNvsWhitelistTable();
-                    }
-                }
-            } catch (e) {
-                // Backend offline; keep default whitelist
+            const hydrateTasks = [telPromise, incPromise];
+            if (mode === 'LIVE') {
+                hydrateTasks.push(
+                    fetch(`${apiBase}/api/hardware/whitelist`, { signal })
+                        .then(async (wlRes) => {
+                            if (!wlRes.ok) return;
+                            const wlData = await wlRes.json();
+                            if (Array.isArray(wlData) && this._hydrateToken === currentHydrateToken) {
+                                this.nvsWhitelist = wlData;
+                                this.renderNvsWhitelistTable();
+                            }
+                        })
+                        .catch((err) => {
+                            if (err && err.name === 'AbortError') return;
+                        })
+                );
             }
-        }
 
-        requestAnimationFrame(() => {
-            if (this.chart) {
-                this.chart.resize();
-                this.chart.render();
-            }
+            await Promise.allSettled(hydrateTasks);
+
             const benchPanel = document.getElementById('panel-benchmark');
             if (benchPanel && (benchPanel.classList.contains('active') || benchPanel.style.display === 'flex')) {
-                this.computeAndRenderDetectorMetrics();
-                this.renderThresholdSweepChart();
-                if (this.evaluationManager) this.evaluationManager.loadAblationTable();
+                requestAnimationFrame(() => {
+                    this.computeAndRenderDetectorMetrics();
+                    this.renderThresholdSweepChart();
+                    if (this.evaluationManager) this.evaluationManager.loadAblationTable();
+                });
             }
-        });
+
+            // Phase 2 (Background History Append for depth === 0 or depth > 100)
+            if (
+                this._hydrateToken === currentHydrateToken &&
+                (depth === 0 || isNaN(depth) || depth > 100) &&
+                this.allWindows.length > 0 &&
+                (this.ledgerTotalCount === 0 || this.ledgerTotalCount > this.allWindows.length)
+            ) {
+                phase2Launched = true;
+                this.runPhase2HistoryAppend(mode, depth, currentHydrateToken, signal);
+            }
+        } finally {
+            if (!phase2Launched && this._hydrateToken === currentHydrateToken) {
+                this._phase2Loading = false;
+                this.updateLedgerPaginationControls();
+            }
+            if (resolveInitialHydrate) {
+                resolveInitialHydrate();
+                resolveInitialHydrate = null;
+            }
+            if (wasRunning && typeof this.startSimulation === 'function') {
+                this.startSimulation();
+            }
+        }
     }
 
     setMode(newMode, skipHydrate = false) {
         const modeChanged = Boolean(this.mode && newMode !== this.mode);
         if (modeChanged) {
+            this._hydrateToken = (this._hydrateToken || 0) + 1;
+            this._ledgerPageToken = (this._ledgerPageToken || 0) + 1;
+            if (this._hydrateAbortController) {
+                this._hydrateAbortController.abort();
+                this._hydrateAbortController = null;
+            }
+            if (this._ledgerPageAbortController) {
+                this._ledgerPageAbortController.abort();
+                this._ledgerPageAbortController = null;
+            }
             this.allWindows = [];
             this.windowCount = 0;
             this.isWarmup = true;
+            this.ledgerTotalCount = 0;
+            this.ledgerOffset = 0;
+            this._vscrollRows = null;
+            this._phase2Loading = false;
             if (this.chart) this.chart.clear();
             if (this.tableManager && typeof this.tableManager.clear === 'function') {
                 this.tableManager.clear();
             }
+            const pageInfo = document.getElementById('ledgerPageInfo');
+            if (pageInfo) pageInfo.textContent = 'Loading latest windows...';
+            this.updateLedgerPaginationControls();
             if (this.incidentManager) {
                 this.incidentManager.incidents = [];
                 this.incidentManager.selectedIncident = null;
@@ -1472,6 +2261,12 @@ class NexusApp {
         }
         this.mode = newMode;
         localStorage.setItem('nexus_active_mode', newMode);
+
+        if (this.assistant && typeof this.assistant.switchMode === 'function') {
+            this.assistant.switchMode(newMode);
+        } else if (window.nexusAssistant && typeof window.nexusAssistant.switchMode === 'function') {
+            window.nexusAssistant.switchMode(newMode);
+        }
 
         if (modeChanged && !skipHydrate && (newMode === 'SIMULATION' || newMode === 'LIVE')) {
             this.hydrateFromBackend();
@@ -1497,6 +2292,9 @@ class NexusApp {
 
         // Load mode-specific settings profile
         this.loadModeSettings(newMode);
+        if ((newMode === 'SIMULATION' || newMode === 'LIVE') && this.settingsManager && typeof this.settingsManager.loadMlStatus === 'function') {
+            this.settingsManager.loadMlStatus();
+        }
 
         const warningStrip = document.getElementById('modeWarningStrip');
         const warningText = document.getElementById('modeWarningText');
@@ -1511,7 +2309,9 @@ class NexusApp {
         const btnRunDemo = document.getElementById('btnRunDemo');
         const btnStartPause = document.getElementById('btnStartPause');
         const btnResetLab = document.getElementById('btnResetLab');
+        const btnToggleLab = document.getElementById('btnToggleLabMode');
         const menuRunDemo = document.getElementById('menuRunDemoScenario');
+        const menuToggleLab = document.getElementById('menuToggleLab');
 
         if (btnSim) btnSim.classList.toggle('active', newMode === 'SIMULATION');
         if (btnLive) btnLive.classList.toggle('active', newMode === 'LIVE');
@@ -1519,7 +2319,10 @@ class NexusApp {
         if (btnRunDemo) btnRunDemo.style.display = (newMode === 'SIMULATION') ? 'inline-flex' : 'none';
         if (btnStartPause) btnStartPause.style.display = (newMode === 'SIMULATION') ? 'inline-flex' : 'none';
         if (btnResetLab) btnResetLab.style.display = (newMode === 'SIMULATION') ? 'inline-flex' : 'none';
+        if (btnToggleLab) btnToggleLab.style.display = (newMode === 'SIMULATION') ? 'inline-flex' : 'none';
         if (menuRunDemo) menuRunDemo.disabled = (newMode !== 'SIMULATION');
+        if (menuToggleLab) menuToggleLab.disabled = (newMode !== 'SIMULATION');
+        this.applyLabModeVisibility();
 
         if (replayToolbar) {
             replayToolbar.style.display = newMode === 'REPLAY' ? 'flex' : 'none';
@@ -1796,21 +2599,75 @@ class NexusApp {
         }
     }
 
-    toggleRun() {
-        this.running = !this.running;
+    updateStartPauseBtn(isRunning) {
         const btn = document.getElementById('btnStartPause');
-        if (btn) btn.textContent = this.running ? 'Pause' : 'Resume';
+        if (!btn) return;
+        const label = btn.querySelector('.btn-label');
+        const icon = document.getElementById('iconStartPause');
+        if (label) {
+            label.textContent = isRunning ? 'Pause' : 'Resume';
+        } else {
+            btn.textContent = isRunning ? '\u23F8 Pause' : '\u25B6 Resume';
+        }
+        if (icon) {
+            icon.innerHTML = isRunning
+                ? '<rect x="2" y="2" width="3" height="8" fill="currentColor"/><rect x="7" y="2" width="3" height="8" fill="currentColor"/>'
+                : '<polygon points="3,2 10,6 3,10" fill="currentColor"/>';
+        }
+    }
+
+    updateReplayBtn(isPlaying) {
+        const btn = document.getElementById('btnReplayPlayPause');
+        if (!btn) return;
+        const label = btn.querySelector('.btn-label');
+        const icon = document.getElementById('iconReplayPlayPause');
+        if (label) {
+            label.textContent = isPlaying ? 'Pause' : 'Play';
+        } else {
+            btn.textContent = isPlaying ? '\u23F8 Pause' : '\u25B6 Play';
+        }
+        if (icon) {
+            icon.innerHTML = isPlaying
+                ? '<rect x="2" y="2" width="3" height="8" fill="currentColor"/><rect x="7" y="2" width="3" height="8" fill="currentColor"/>'
+                : '<polygon points="3,2 10,6 3,10" fill="currentColor"/>';
+        }
+    }
+
+    async toggleRun() {
+        this.running = !this.running;
+        this.updateStartPauseBtn(this.running);
         if (this.running && this.mode === 'SIMULATION') {
-            this.startSimulation();
+            await this.startSimulation();
         } else {
             this.stopSimulation();
         }
     }
 
-    startSimulation() {
+    async startSimulation() {
+        if (this.windowCount === 0) {
+            if (this._initialHydratePromise) {
+                await this._initialHydratePromise;
+            }
+            if (this.windowCount === 0) {
+                try {
+                    const resp = await fetch(`${this.getApiBase()}/api/telemetry/recent?mode=simulation&limit=1&compact=1`);
+                    if (resp.ok) {
+                        const rows = await resp.json();
+                        if (Array.isArray(rows) && rows.length > 0) {
+                            const latestId = Number(rows[0].window_id ?? rows[0].id ?? 0);
+                            if (Number.isFinite(latestId) && latestId > 0) {
+                                this.windowCount = Math.max(this.windowCount, latestId);
+                                this.isWarmup = this.windowCount < this.warmupWindows;
+                            }
+                        }
+                    }
+                } catch (e) {
+                    // Backend offline
+                }
+            }
+        }
         this.running = true;
-        const btn = document.getElementById('btnStartPause');
-        if (btn) btn.textContent = 'Pause';
+        this.updateStartPauseBtn(true);
         if (this.timer) clearInterval(this.timer);
         this.timer = setInterval(() => {
             const syntheticPayload = this.generateNextSyntheticWindow();
@@ -1824,8 +2681,7 @@ class NexusApp {
             this.timer = null;
         }
         this.running = false;
-        const btn = document.getElementById('btnStartPause');
-        if (btn) btn.textContent = 'Resume';
+        this.updateStartPauseBtn(false);
     }
 
     toggleAttackLabelling() {
@@ -2162,13 +3018,30 @@ class NexusApp {
             else if (currentFlags.mgmt) windowState = 'ANOMALY_MGMT';
         }
 
-        this.tableManager.addTelemetryRow({
+        const isSimSource = this.mode === 'SIMULATION' && String(source).includes('simulation');
+        const rssiVal = (payload.rssi !== undefined && payload.rssi !== null && payload.rssi !== 0) ? payload.rssi : (isSimSource ? -68 : null);
+        const dominantZ = this.getDominantZScore([
+            metrics.deauth.z_score,
+            metrics.mgmt.z_score,
+            metrics.ble.z_score,
+            metrics.rogue.z_score
+        ]);
+
+        const newRow = {
             window_id: this.windowCount,
-            rssi: payload.rssi || -68,
-            z_score: metrics.deauth.z_score,
+            rssi: rssiVal,
+            z_score: dominantZ,
             deauth_rate: payload.deauth || 0,
             state: windowState
-        });
+        };
+        if (this.ledgerOffset === 0) {
+            if (this._vscrollRows) {
+                this._vscrollRows.unshift(newRow);
+                this.renderVirtualTelemetryWindow();
+            } else {
+                this.tableManager.addTelemetryRow(newRow);
+            }
+        }
 
         // Store window record
         const windowRecord = {
@@ -2185,7 +3058,7 @@ class NexusApp {
         };
         this.allWindows.push(windowRecord);
         const maxWinCap = parseInt(document.getElementById('inputMaxWindows')?.value || '500', 10) || 500;
-        if (this.allWindows.length > maxWinCap) {
+        if (!this.allWindowsHydratedAll && this.ledgerPageSize !== 0 && this.allWindows.length > maxWinCap) {
             this.allWindows.shift();
         }
 
@@ -2211,6 +3084,8 @@ class NexusApp {
 
     async syncWindowToBackend(windowRecord) {
         const p = windowRecord.payload || windowRecord;
+        const isLive = this.mode !== 'SIMULATION';
+        const rssiVal = (p.rssi !== undefined && p.rssi !== null && !(isLive && p.rssi === 0)) ? p.rssi : null;
         const flatPayload = {
             window_id: windowRecord.window_id,
             deauth: p.deauth ?? 0,
@@ -2220,8 +3095,8 @@ class NexusApp {
             nfc: p.nfc ?? 0,
             ch: p.ch ?? 1,
             bssid_cnt: p.bssid_cnt ?? 0,
-            rssi: p.rssi ?? -70,
-            rssi_avg: p.rssi ?? -70,
+            rssi: rssiVal,
+            rssi_avg: rssiVal,
             data_source: windowRecord.data_source || (this.mode === 'SIMULATION' ? 'simulation' : 'live'),
             is_attack_labelled: windowRecord.is_attack_labelled ?? 0
         };
@@ -2599,6 +3474,7 @@ class NexusApp {
 
     populateDiscoveredAps(aps) {
         const list = Array.isArray(aps) ? aps : [];
+        this.discoveredAps = list;
         const selects = [
             document.getElementById('selectDiscoveredAp'),
             document.getElementById('selectTrustedDiscoveredAp')
@@ -2905,18 +3781,19 @@ class NexusApp {
 
         let sweepResults = null;
         let optZ = 3.5;
-        let optF1 = 0.96;
+        let optF1 = null;
+        const dbMode = this.mode === 'SIMULATION' ? 'simulation' : 'live';
 
         try {
-            const dbMode = this.mode === 'SIMULATION' ? 'simulation' : 'live';
             const resp = await fetch(`${this.getApiBase()}/api/evaluation/threshold-sweep?mode=${dbMode}`);
             if (resp.ok) {
                 const data = await resp.json();
-                if (data && Array.isArray(data.sweep_results) && data.sweep_results.length > 0) {
+                const hasLiveAttackWindows = dbMode === 'simulation' || (data && Number(data.labelled_attack_windows ?? 1) > 0);
+                if (hasLiveAttackWindows && data && Array.isArray(data.sweep_results) && data.sweep_results.length > 0) {
                     sweepResults = data.sweep_results;
                     if (data.optimal_threshold) {
-                        optZ = data.optimal_threshold.z_threshold || 3.5;
-                        optF1 = data.optimal_threshold.f1 || 0.96;
+                        optZ = (data.optimal_threshold.z_threshold !== undefined && data.optimal_threshold.z_threshold !== null) ? Number(data.optimal_threshold.z_threshold) : 3.5;
+                        optF1 = (data.optimal_threshold.f1 !== undefined && data.optimal_threshold.f1 !== null) ? Number(data.optimal_threshold.f1) : null;
                     }
                 }
             }
@@ -2965,6 +3842,14 @@ class NexusApp {
             ctx.fillRect(0, 0, w, h);
         }
 
+        if (dbMode !== 'simulation' && (!sweepResults || sweepResults.length === 0)) {
+            ctx.fillStyle = axisTextColor;
+            ctx.font = '11px Consolas, monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('No labelled live attack windows in nexus.db \u2014 switch to Simulation or label live attack windows to sweep', w / 2, h / 2);
+            return;
+        }
+
         // Horizontal grid lines
         ctx.strokeStyle = gridColor;
         ctx.lineWidth = 1;
@@ -2981,7 +3866,11 @@ class NexusApp {
             ctx.fillText(yVal.toFixed(2), padLeft - 8, y + 3);
         }
 
-        // Empirical or dynamic threshold sweep points
+        // Empirical or dynamic threshold sweep points (offline fallback only in SIMULATION mode)
+        if (!sweepResults) {
+            optZ = 3.5;
+            optF1 = 0.96;
+        }
         const sweepPoints = sweepResults ? sweepResults.map(r => ({
             z: r.z_threshold,
             prec: r.precision,
@@ -3027,7 +3916,8 @@ class NexusApp {
         ctx.fillStyle = f1Color;
         ctx.font = '600 10px Consolas, monospace';
         ctx.textAlign = 'left';
-        ctx.fillText(`Optimal Z = ${optZ}\u03C3 (F1 = ${optF1.toFixed(2)})`, padLeft + 10, padTop - 12);
+        const optF1Label = (optF1 !== null && Number.isFinite(optF1)) ? optF1.toFixed(2) : '--';
+        ctx.fillText(`Optimal Z = ${optZ}\u03C3 (F1 = ${optF1Label})`, padLeft + 10, padTop - 12);
 
         // Helper to draw series curves
         const drawSeries = (key, color, lineWidth = 2) => {
@@ -3160,8 +4050,7 @@ class NexusApp {
 
     startReplayLoop() {
         if (this.replayTimer) clearInterval(this.replayTimer);
-        const btn = document.getElementById('btnReplayPlayPause');
-        if (btn) btn.textContent = 'Pause';
+        this.updateReplayBtn(true);
 
         this.replayTimer = setInterval(() => {
             if (this.replayIndex >= this.replayWindows.length) {
@@ -3183,8 +4072,7 @@ class NexusApp {
             clearInterval(this.replayTimer);
             this.replayTimer = null;
         }
-        const btn = document.getElementById('btnReplayPlayPause');
-        if (btn) btn.textContent = 'Play';
+        this.updateReplayBtn(false);
     }
 
     toggleReplayPlayback() {
@@ -3268,8 +4156,7 @@ class NexusApp {
         this.sdTransfer = { active: false, file: null, buffer: '' };
 
         this.running = false;
-        const btn = document.getElementById('btnStartPause');
-        if (btn) btn.textContent = 'Resume';
+        this.updateStartPauseBtn(false);
 
         if (this.activeAttackLabelling) {
             this.toggleAttackLabelling();
@@ -3305,7 +4192,7 @@ class NexusApp {
                 p.ble || 0,
                 p.rogue || 0,
                 p.nfc || 0,
-                p.rssi || -70,
+                (p.rssi !== undefined && p.rssi !== null && !(this.mode !== 'SIMULATION' && p.rssi === 0)) ? p.rssi : '',
                 w.is_attack_labelled,
                 w.flag_fixed,
                 w.flag_adaptive,
