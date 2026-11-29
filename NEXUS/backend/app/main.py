@@ -1189,10 +1189,12 @@ def query_logs(
 def export_events(
     format: str = Query("json", pattern="^(json|csv)$"),
     data_source: Optional[str] = None,
+    mode: Optional[str] = None,
     start_epoch_ms: Optional[int] = None,
     end_epoch_ms: Optional[int] = None
 ):
-    conn = get_connection()
+    db_mode_key = resolve_db_mode(mode_param=mode, data_source=data_source)
+    conn = get_connection(db_mode=db_mode_key)
     try:
         events = fetch_all_alerts(conn, data_source=data_source)
     finally:
@@ -1242,10 +1244,12 @@ def export_events(
 def export_telemetry(
     format: str = Query("csv", pattern="^(json|csv)$"),
     data_source: Optional[str] = None,
+    mode: Optional[str] = None,
     start_epoch_ms: Optional[int] = None,
     end_epoch_ms: Optional[int] = None
 ):
-    conn = get_connection()
+    db_mode_key = resolve_db_mode(mode_param=mode, data_source=data_source)
+    conn = get_connection(db_mode=db_mode_key)
     try:
         windows = fetch_all_telemetry(conn, data_source=data_source)
     finally:

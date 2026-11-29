@@ -68,6 +68,9 @@ class WebSerialReceiver {
             return true;
         } catch (err) {
             this.logError('SERIAL_CONNECT_FAIL', err.message);
+            this.port = null;
+            this.reader = null;
+            this.keepReading = false;
             this.setState('DISCONNECTED');
             return false;
         }
@@ -81,8 +84,9 @@ class WebSerialReceiver {
                 if (this.port || this.reader) {
                     await this.disconnect();
                 }
-                this.port = ports[0];
-                await this.port.open({ baudRate });
+                const candidatePort = ports[0];
+                await candidatePort.open({ baudRate });
+                this.port = candidatePort;
                 this.keepReading = true;
                 this.isFrameAligned = false;
                 this.setState('ACTIVE_MONITORING');
@@ -91,6 +95,9 @@ class WebSerialReceiver {
             }
         } catch (err) {
             this.logError('SERIAL_AUTOCONNECT_FAIL', err.message);
+            this.port = null;
+            this.reader = null;
+            this.keepReading = false;
             this.setState('DISCONNECTED');
         }
         return false;

@@ -1,4 +1,5 @@
 from typing import List, Dict, Any, Optional, Set
+import numpy as np
 
 def compute_detector_metrics(
     windows: List[Dict[str, Any]],
@@ -243,22 +244,26 @@ def compute_ablation_analysis(
     ]
 
     if len(sorted_all_windows) >= 60:
-        from .adaptive_ml import AdaptiveRFModel
+        from .adaptive_ml import AdaptiveRFModel, _extract_feature_vector
         clean_prefix = [
             w for w in sorted_all_windows[:max(60, len(sorted_all_windows) // 2)]
             if int(w.get("is_attack_labelled", 0)) == 0
         ]
         if len(clean_prefix) < 60:
             clean_prefix = [w for w in sorted_all_windows if int(w.get("is_attack_labelled", 0)) == 0]
+        clean_prefix = clean_prefix[:500]
         hybrid_ml = AdaptiveRFModel()
         fit_res = hybrid_ml.fit_clean_windows(clean_prefix)
         hybrid_flags: Dict[int, int] = {}
-        if fit_res.get("ml_ready"):
-            for w in eval_windows:
+        if fit_res.get("ml_ready") and hybrid_ml.scaler is not None and hybrid_ml.model is not None and eval_windows:
+            X_eval = np.array([_extract_feature_vector(w) for w in eval_windows], dtype=np.float64)
+            X_scaled = hybrid_ml.scaler.transform(X_eval)
+            raw_scores = hybrid_ml.model.decision_function(X_scaled)
+            for w, raw_score in zip(eval_windows, raw_scores):
                 wid = int(w.get("window_id", 0))
-                ml_res = hybrid_ml.score_window(w)
-                base_flag = int(w.get("flag_adaptive", 0))
-                hybrid_flags[wid] = 1 if (base_flag == 1 or (ml_res["ml_score"] >= 0.72 and ml_res["ml_anomaly"])) else 0
+                ml_score = max(0.0, min(1.0, 0.5 - float(raw_score)))
+                ml_anomaly = ml_score >= 0.72
+                hybrid_flags[wid] = 1 if (int(w.get("flag_adaptive", 0)) == 1 or ml_anomaly) else 0
             configurations.append({
                 "id": "config_5_hybrid_ewma_ml",
                 "name": "Hybrid EWMA + IsolationForest",

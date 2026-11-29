@@ -181,9 +181,11 @@ class SettingsManager {
             btn.disabled = true;
         }
 
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
         try {
             const url = `/api/assistant/models?provider=${encodeURIComponent(provider)}&ollama_url=${encodeURIComponent(ollamaUrl)}`;
-            const resp = await fetch(url);
+            const resp = await fetch(url, { signal: controller.signal });
             const data = await resp.json();
             const models = Array.isArray(data.models) ? data.models : [];
 
@@ -198,8 +200,10 @@ class SettingsManager {
                 this.showVaultStatus(`Loaded ${models.length} model(s) for ${provider.toUpperCase()}.`, 'var(--text-primary)');
             }
         } catch (err) {
-            this.showVaultStatus(`Failed to fetch models: ${err.message}`, '#ef4444');
+            const msg = (err && err.name === 'AbortError') ? 'Request timed out after 8s' : err.message;
+            this.showVaultStatus(`Failed to fetch models: ${msg}`, '#ef4444');
         } finally {
+            clearTimeout(timeoutId);
             if (btn) {
                 btn.textContent = originalText;
                 btn.disabled = false;
@@ -264,37 +268,54 @@ class SettingsManager {
 
     async refreshDatabaseStatus() {
         // Dynamic Database Pragmas inspection
+        const inDbSize = document.getElementById('inputSqliteDbSize');
+        if (inDbSize) inDbSize.value = 'Loading...';
+        if (this._dbStatusController) {
+            this._dbStatusController.abort();
+        }
+        const controller = new AbortController();
+        this._dbStatusController = controller;
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
         try {
-            const res = await fetch(`/api/database/status?mode=${encodeURIComponent(this.getActiveModeParam())}`);
-            if (res.ok) {
-                const data = await res.json();
-                const inJournal = document.getElementById('inputSqliteJournal');
-                const inSync = document.getElementById('inputSqliteSync');
-                const inDbSize = document.getElementById('inputSqliteDbSize');
+            const res = await fetch(`/api/database/status?mode=${encodeURIComponent(this.getActiveModeParam())}`, { signal: controller.signal });
+            if (!res.ok) {
+                if (inDbSize) inDbSize.value = '-- bytes';
+                return;
+            }
+            const data = await res.json();
+            const inJournal = document.getElementById('inputSqliteJournal');
+            const inSync = document.getElementById('inputSqliteSync');
 
-                if (inJournal && data.journal_mode) {
-                    inJournal.value = `WAL Mode (PRAGMA journal_mode=${String(data.journal_mode).toUpperCase()})`;
+            if (inJournal && data.journal_mode) {
+                inJournal.value = `WAL Mode (PRAGMA journal_mode=${String(data.journal_mode).toUpperCase()})`;
+            }
+            if (inSync) {
+                const syncLabel = String(data.synchronous_str || data.synchronous || 'normal').toUpperCase();
+                inSync.value = `${syncLabel} (PRAGMA synchronous=${syncLabel})`;
+            }
+            const sizeBytes = Number(data.size_bytes ?? data.database_size_bytes);
+            const freeBytes = Number(data.free_bytes ?? 0);
+            const usedBytes = Number(data.used_bytes ?? sizeBytes);
+            if (inDbSize && Number.isFinite(sizeBytes)) {
+                const fmtBytes = (b) => b >= 1024 * 1024
+                    ? `${(b / (1024 * 1024)).toFixed(2)} MB`
+                    : `${(b / 1024).toFixed(1)} KB`;
+                if (Number.isFinite(freeBytes) && freeBytes >= 65536 && Number.isFinite(usedBytes)) {
+                    inDbSize.value = `${sizeBytes.toLocaleString()} bytes (${fmtBytes(sizeBytes)} | ${fmtBytes(usedBytes)} active)`;
+                } else {
+                    inDbSize.value = `${sizeBytes.toLocaleString()} bytes (${fmtBytes(sizeBytes)})`;
                 }
-                if (inSync) {
-                    const syncLabel = String(data.synchronous_str || data.synchronous || 'normal').toUpperCase();
-                    inSync.value = `${syncLabel} (PRAGMA synchronous=${syncLabel})`;
-                }
-                const sizeBytes = Number(data.size_bytes ?? data.database_size_bytes);
-                const freeBytes = Number(data.free_bytes ?? 0);
-                const usedBytes = Number(data.used_bytes ?? sizeBytes);
-                if (inDbSize && Number.isFinite(sizeBytes)) {
-                    const fmtBytes = (b) => b >= 1024 * 1024
-                        ? `${(b / (1024 * 1024)).toFixed(2)} MB`
-                        : `${(b / 1024).toFixed(1)} KB`;
-                    if (Number.isFinite(freeBytes) && freeBytes >= 65536 && Number.isFinite(usedBytes)) {
-                        inDbSize.value = `${sizeBytes.toLocaleString()} bytes (${fmtBytes(sizeBytes)} | ${fmtBytes(usedBytes)} active)`;
-                    } else {
-                        inDbSize.value = `${sizeBytes.toLocaleString()} bytes (${fmtBytes(sizeBytes)})`;
-                    }
-                }
+            } else if (inDbSize) {
+                inDbSize.value = '-- bytes';
             }
         } catch (e) {
-            // Standalone fallback
+            if (e && e.name === 'AbortError') return;
+            if (inDbSize) inDbSize.value = '-- bytes';
+        } finally {
+            clearTimeout(timeoutId);
+            if (this._dbStatusController === controller) {
+                this._dbStatusController = null;
+            }
         }
     }
 
@@ -387,8 +408,10 @@ class SettingsManager {
         const fpEl = document.getElementById('mlFpRateText');
         const auditBody = document.getElementById('calibrationAuditTableBody');
 
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
         try {
-            const resp = await fetch(`/api/ml/status?mode=${encodeURIComponent(mode)}`);
+            const resp = await fetch(`/api/ml/status?mode=${encodeURIComponent(mode)}`, { signal: controller.signal });
             if (!resp.ok) return;
             this._mlStatusLoaded = true;
             const data = await resp.json();
@@ -434,6 +457,8 @@ class SettingsManager {
             }
         } catch (e) {
             // Backend offline
+        } finally {
+            clearTimeout(timeoutId);
         }
     }
 
@@ -446,18 +471,22 @@ class SettingsManager {
             btn.textContent = 'Retraining...';
             btn.disabled = true;
         }
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
         try {
-            const resp = await fetch(`/api/ml/retrain?mode=${encodeURIComponent(mode)}`, { method: 'POST' });
+            const resp = await fetch(`/api/ml/retrain?mode=${encodeURIComponent(mode)}`, { method: 'POST', signal: controller.signal });
             const data = await resp.json().catch(() => ({}));
             await this.loadMlStatus();
             if (app && app.opsConsole) {
                 app.opsConsole.showToast('ML BASELINE', data.message || `Retrained adaptive ML baseline (${mode}).`, resp.ok ? 'success' : 'warning');
             }
         } catch (err) {
+            const msg = (err && err.name === 'AbortError') ? 'Request timed out after 8s' : err.message;
             if (app && app.opsConsole) {
-                app.opsConsole.showToast('ML RETRAIN ERROR', err.message, 'danger');
+                app.opsConsole.showToast('ML RETRAIN ERROR', msg, 'danger');
             }
         } finally {
+            clearTimeout(timeoutId);
             if (btn) {
                 btn.textContent = orig;
                 btn.disabled = false;

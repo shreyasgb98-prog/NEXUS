@@ -56,10 +56,12 @@ class EvaluationManager {
             const c2 = cfgs.config_2_adaptive_no_freeze;
             const c3 = cfgs.config_3_adaptive_with_freeze;
             const c4 = cfgs.config_4_nexus_complete;
+            const c5 = cfgs.config_5_hybrid_ewma_ml;
 
             const setVal = (id, val) => {
                 const el = document.getElementById(id);
-                if (el && typeof val === 'number') el.textContent = val.toFixed(2);
+                if (!el) return;
+                el.textContent = (typeof val === 'number' && !isNaN(val)) ? val.toFixed(2) : '--';
             };
 
             if (c1) {
@@ -78,6 +80,22 @@ class EvaluationManager {
                 setVal('ablFullF1', c4.f1);
                 setVal('ablNexusF1', c4.f1);
                 setVal('ablNexusFpr', c4.fpr);
+            }
+            if (c5) {
+                setVal('abl5F1', c5.f1);
+                setVal('abl5Fpr', c5.fpr);
+                const gainEl = document.getElementById('abl5Gain');
+                if (gainEl) {
+                    const g = c5.relative_gain;
+                    gainEl.textContent = (g !== undefined && g !== null)
+                        ? (typeof g === 'number' ? `${g >= 0 ? '+' : ''}${g.toFixed(1)}%` : String(g))
+                        : '--';
+                }
+            } else {
+                setVal('abl5F1', null);
+                setVal('abl5Fpr', null);
+                const gainEl = document.getElementById('abl5Gain');
+                if (gainEl) gainEl.textContent = '--';
             }
         } catch (e) {
             // Standalone fallback

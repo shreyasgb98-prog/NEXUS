@@ -301,8 +301,8 @@ class NexusApp {
         });
 
         // File Menu
-        bindMenu('menuExportCsv', () => { window.location.href = this.getActiveExportUrls().csvUrl; });
-        bindMenu('menuExportJson', () => { window.location.href = this.getActiveExportUrls().jsonUrl; });
+        bindMenu('menuExportCsv', () => { this.triggerFileDownload(this.getActiveExportUrls().csvUrl); });
+        bindMenu('menuExportJson', () => { this.triggerFileDownload(this.getActiveExportUrls().jsonUrl); });
         bindMenu('menuLoadCsv', () => {
             const inputCsv = document.getElementById('inputCsvReplay');
             if (inputCsv) inputCsv.click();
@@ -437,15 +437,30 @@ class NexusApp {
         });
 
         bindMenu('menuHelpMitre', () => {
-            this.switchTab('incidents');
-            const mitreContainer = document.querySelector('.mitre-matrix-card') || document.querySelector('.mitre-grid');
-            if (mitreContainer) {
-                mitreContainer.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
-            if (this.opsConsole) {
+            if (this.opsConsole && typeof this.opsConsole.highlightMitreTechniques === 'function') {
                 this.opsConsole.highlightMitreTechniques();
-                this.opsConsole.showToast('MITRE ATT&CK', 'Active wireless adversary techniques highlighted in SOC matrix.', 'info');
             }
+            this.showWin32Dialog('MITRE ATT&CK Wireless Threat Cross-Reference', `
+                <div style="line-height: 1.5; font-size: 11px;">
+                    <div style="color: var(--text-muted); margin-bottom: 8px;">Passive RF Telemetry Detector Mapping (802.11 &amp; BLE)</div>
+                    <table class="specs-table font-mono" style="width: 100%; border-collapse: collapse;">
+                        <thead>
+                            <tr>
+                                <th style="text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border-subtle);">Technique ID</th>
+                                <th style="text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border-subtle);">Threat Vector</th>
+                                <th style="text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border-subtle);">NEXUS Detector</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr><td style="padding: 4px 6px;">T1498.001</td><td style="padding: 4px 6px;">Deauth Flood</td><td style="padding: 4px 6px;">EWMA Deauth Z-Score (&ge; 3.5&sigma;)</td></tr>
+                            <tr><td style="padding: 4px 6px;">T1499</td><td style="padding: 4px 6px;">Management Frame Flood</td><td style="padding: 4px 6px;">Mgmt Frame Rate Anomaly</td></tr>
+                            <tr><td style="padding: 4px 6px;">T1584</td><td style="padding: 4px 6px;">Rogue AP / Evil Twin</td><td style="padding: 4px 6px;">BSSID Allowlist &amp; Rogue Counter</td></tr>
+                            <tr><td style="padding: 4px 6px;">T1557</td><td style="padding: 4px 6px;">Adversary-in-the-Middle</td><td style="padding: 4px 6px;">RSSI Shift + Multi-Signal Correlation</td></tr>
+                            <tr><td style="padding: 4px 6px;">T1040</td><td style="padding: 4px 6px;">BLE Advertising/Sniffing</td><td style="padding: 4px 6px;">BLE Adv Burst Deviation</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            `);
         });
 
         bindMenu('menuHelpAbout', () => {
@@ -475,8 +490,8 @@ class NexusApp {
             else if (e.key === 'F4') { e.preventDefault(); this.switchTab('benchmark'); }
             else if (e.key === 'F5') { e.preventDefault(); this.switchTab('settings'); }
             else if (e.ctrlKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); this.assistant.toggleDrawer(); }
-            else if (e.ctrlKey && (e.key === 'e' || e.key === 'E')) { e.preventDefault(); window.location.href = this.getActiveExportUrls().csvUrl; }
-            else if (e.ctrlKey && (e.key === 'j' || e.key === 'J')) { e.preventDefault(); window.location.href = this.getActiveExportUrls().jsonUrl; }
+            else if (e.ctrlKey && (e.key === 'e' || e.key === 'E')) { e.preventDefault(); this.triggerFileDownload(this.getActiveExportUrls().csvUrl); }
+            else if (e.ctrlKey && (e.key === 'j' || e.key === 'J')) { e.preventDefault(); this.triggerFileDownload(this.getActiveExportUrls().jsonUrl); }
             else if (e.key === 'Delete') {
                 e.preventDefault();
                 const modalReset = document.getElementById('resetConfirmModal');
@@ -626,9 +641,9 @@ class NexusApp {
 
         // Data export actions
         const btnExpJson = document.getElementById('btnExportJson');
-        if (btnExpJson) btnExpJson.onclick = () => { window.location.href = this.getActiveExportUrls().jsonUrl; };
+        if (btnExpJson) btnExpJson.onclick = () => { this.triggerFileDownload(this.getActiveExportUrls().jsonUrl); };
         const btnExpCsv = document.getElementById('btnExportCsv');
-        if (btnExpCsv) btnExpCsv.onclick = () => { window.location.href = this.getActiveExportUrls().csvUrl; };
+        if (btnExpCsv) btnExpCsv.onclick = () => { this.triggerFileDownload(this.getActiveExportUrls().csvUrl); };
 
         // Replay Mode Controls
         const btnLoadCsv = document.getElementById('btnLoadCsv');
@@ -900,7 +915,9 @@ class NexusApp {
         if (btnLedgerLatest) {
             btnLedgerLatest.onclick = () => {
                 this.ledgerOffset = 0;
+                this.updateLedgerPaginationControls();
                 this.hydrateFromBackend().then(() => {
+                    this.updateLedgerPaginationControls();
                     if (this.chart) this.chart.render();
                 });
             };
@@ -943,9 +960,11 @@ class NexusApp {
                     statusEl.style.color = 'var(--text-muted)';
                 }
                 btnPullRange.disabled = true;
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 8000);
 
                 try {
-                    const res = await fetch(`${this.getApiBase()}/api/telemetry/range?${params.toString()}`);
+                    const res = await fetch(`${this.getApiBase()}/api/telemetry/range?${params.toString()}`, { signal: controller.signal });
                     if (!res.ok) {
                         const errData = await res.json().catch(() => ({}));
                         throw new Error(errData.detail || `HTTP ${res.status}`);
@@ -989,11 +1008,13 @@ class NexusApp {
                         statusEl.style.color = 'var(--text-muted)';
                     }
                 } catch (e) {
+                    const errMsg = (e && e.name === 'AbortError') ? 'Request timed out after 8s' : e.message;
                     if (statusEl) {
-                        statusEl.textContent = `Error: ${e.message}`;
+                        statusEl.textContent = `Error: ${errMsg}`;
                         statusEl.style.color = 'var(--text-danger, #ef4444)';
                     }
                 } finally {
+                    clearTimeout(timeoutId);
                     btnPullRange.disabled = false;
                 }
             };
@@ -1145,6 +1166,40 @@ class NexusApp {
         if (btnOk) btnOk.onclick = closeModal;
     }
 
+    async triggerFileDownload(url) {
+        if (!url) return;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
+        try {
+            const resp = await fetch(url, { signal: controller.signal });
+            if (!resp.ok) {
+                throw new Error(`HTTP ${resp.status}`);
+            }
+            const blob = await resp.blob();
+            const disp = resp.headers.get('Content-Disposition') || '';
+            const match = disp.match(/filename="?([^";\n]+)"?/i);
+            const filename = (match && match[1]) ? match[1].trim() : `nexus_export_${Date.now()}`;
+            const objUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = objUrl;
+            a.setAttribute('download', filename);
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+        } catch (err) {
+            if (this.opsConsole) {
+                const msg = (err && err.name === 'AbortError')
+                    ? 'Export request timed out after 8s.'
+                    : `Export failed: ${err.message}`;
+                this.opsConsole.showToast('EXPORT ERROR', msg, 'danger');
+            }
+        } finally {
+            clearTimeout(timeoutId);
+        }
+    }
+
     getActiveExportUrls() {
         let startEpoch = null;
         let endEpoch = null;
@@ -1172,9 +1227,10 @@ class NexusApp {
             queryParams = `&start_epoch_ms=${startEpoch}&end_epoch_ms=${endEpoch}`;
         }
 
+        const modeParam = this.mode === 'SIMULATION' ? 'simulation' : 'live';
         return {
-            jsonUrl: `/api/export/events?format=json${queryParams}`,
-            csvUrl: `/api/export/telemetry?format=csv${queryParams}`
+            jsonUrl: `/api/export/events?format=json&mode=${modeParam}${queryParams}`,
+            csvUrl: `/api/export/telemetry?format=csv&mode=${modeParam}${queryParams}`
         };
     }
 
@@ -1432,6 +1488,8 @@ class NexusApp {
         labControls.forEach(el => {
             el.style.display = showLabControls ? '' : 'none';
         });
+        const syn = document.getElementById('syntheticActions');
+        if (syn) syn.style.display = showLabControls ? 'flex' : 'none';
     }
 
     loadModeSettings(mode) {
@@ -1804,6 +1862,7 @@ class NexusApp {
             epoch_ms: w.epoch_ms || Date.now(),
             data_source: w.data_source || mode.toLowerCase(),
             payload: { deauth, mgmt, ble, rogue, nfc, rssi },
+            z_scores: { deauth: zDeauth, mgmt: zMgmt, ble: zBle, rogue: zRogue },
             dominant_z: dominantZ,
             is_attack_labelled: w.is_attack_labelled || 0,
             flag_fixed: Boolean(w.flag_fixed),
@@ -1855,16 +1914,20 @@ class NexusApp {
         for (let idx = chartStartIdx; idx < windows.length; idx++) {
             const w = windows[idx];
             const p = w.payload || {};
-            const dominantZ = Number(w.dominant_z ?? 0);
-            const isFlagged = Math.abs(dominantZ) > this.zThreshold || Boolean(w.flag_nexus);
+            const zs = w.z_scores || {};
+            const zDeauth = Number(zs.deauth ?? 0);
+            const zMgmt = Number(zs.mgmt ?? 0);
+            const zBle = Number(zs.ble ?? 0);
+            const zRogue = Number(zs.rogue ?? 0);
+            const postWarmup = Number(w.window_id ?? 0) > this.warmupWindows;
             this.chart.addMultiPoint({
                 window_id: w.window_id,
                 is_attack_labelled: w.is_attack_labelled || 0,
                 signals: {
-                    deauth: { observed: p.deauth ?? 0, mean: p.deauth ?? 0, sd: 1.0, flagged: isFlagged, z: dominantZ },
-                    mgmt:   { observed: p.mgmt ?? 0,   mean: p.mgmt ?? 0,   sd: 4.0, flagged: isFlagged, z: dominantZ },
-                    ble:    { observed: p.ble ?? 0,    mean: p.ble ?? 0,    sd: 4.0, flagged: isFlagged, z: dominantZ },
-                    rogue:  { observed: p.rogue ?? 0,  mean: 0,             sd: 0.5, flagged: isFlagged, z: dominantZ }
+                    deauth: { observed: p.deauth ?? 0, mean: p.deauth ?? 0, sd: 1.0, flagged: postWarmup && zDeauth > this.zThreshold, z: zDeauth },
+                    mgmt:   { observed: p.mgmt ?? 0,   mean: p.mgmt ?? 0,   sd: 4.0, flagged: postWarmup && zMgmt > this.zThreshold,   z: zMgmt },
+                    ble:    { observed: p.ble ?? 0,    mean: p.ble ?? 0,    sd: 4.0, flagged: postWarmup && zBle > this.zThreshold,    z: zBle },
+                    rogue:  { observed: p.rogue ?? 0,  mean: 0,             sd: 0.5, flagged: postWarmup && (zRogue > this.zThreshold || (Boolean(w.flag_nexus) && (p.rogue ?? 0) > 0)), z: zRogue }
                 }
             });
         }
@@ -2047,18 +2110,19 @@ class NexusApp {
                         if (idx >= chartStartIdx && this.chart && typeof this.chart.addMultiPoint === 'function') {
                             const p = windowRecord.payload || {};
                             const meanDeauth = w.ewma_deauth_mean ?? 0;
-                            const zDeauth = w.z_deauth ?? 0;
-                            const zMgmt   = w.z_mgmt   ?? 0;
-                            const zBle    = w.z_ble    ?? 0;
-                            const zRogue  = w.z_rogue  ?? 0;
+                            const zDeauth = Number(w.z_deauth ?? 0);
+                            const zMgmt   = Number(w.z_mgmt   ?? 0);
+                            const zBle    = Number(w.z_ble    ?? 0);
+                            const zRogue  = Number(w.z_rogue  ?? 0);
+                            const postWarmup = Number(windowRecord.window_id ?? 0) > this.warmupWindows;
                             this.chart.addMultiPoint({
                                 window_id: windowRecord.window_id,
                                 is_attack_labelled: 0,
                                 signals: {
-                                    deauth: { observed: p.deauth ?? 0, mean: meanDeauth, sd: 1.0, flagged: Math.abs(zDeauth) > this.zThreshold, z: zDeauth },
-                                    mgmt:   { observed: p.mgmt ?? 0,   mean: p.mgmt ?? 0, sd: 4.0, flagged: Math.abs(zMgmt) > this.zThreshold,   z: zMgmt },
-                                    ble:    { observed: p.ble ?? 0,    mean: p.ble ?? 0,  sd: 4.0, flagged: Math.abs(zBle) > this.zThreshold,     z: zBle },
-                                    rogue:  { observed: p.rogue ?? 0,  mean: 0,           sd: 0.5, flagged: Math.abs(zRogue) > this.zThreshold,   z: zRogue }
+                                    deauth: { observed: p.deauth ?? 0, mean: meanDeauth, sd: 1.0, flagged: postWarmup && zDeauth > this.zThreshold, z: zDeauth },
+                                    mgmt:   { observed: p.mgmt ?? 0,   mean: p.mgmt ?? 0, sd: 4.0, flagged: postWarmup && zMgmt > this.zThreshold,   z: zMgmt },
+                                    ble:    { observed: p.ble ?? 0,    mean: p.ble ?? 0,  sd: 4.0, flagged: postWarmup && zBle > this.zThreshold,     z: zBle },
+                                    rogue:  { observed: p.rogue ?? 0,  mean: 0,           sd: 0.5, flagged: postWarmup && (zRogue > this.zThreshold || (Boolean(windowRecord.flag_nexus) && (p.rogue ?? 0) > 0)), z: zRogue }
                                 }
                             });
                         }
@@ -2591,7 +2655,15 @@ class NexusApp {
                 await this.hydrateFromBackend('live');
             }
             const lastKnownLiveWin = this.getLastContiguousLiveWin();
-            this.rearmLiveWarmup();
+            if (lastKnownLiveWin === 0) {
+                this.rearmLiveWarmup();
+            } else {
+                this.sessionWindowCount = Math.max(this.sessionWindowCount || 0, this.allWindows.length);
+                this.isWarmup = this.sessionWindowCount < this.warmupWindows;
+                this.updateOperationalKpis();
+                this.updateNodeStatusDisplay();
+                this.updateNodeHealthCard();
+            }
             const connected = await this.serialReceiver.connect(115200);
             if (connected && this.serialReceiver.sendSerialCommand) {
                 await new Promise(resolve => setTimeout(resolve, 150));
@@ -2808,9 +2880,7 @@ class NexusApp {
         } else {
             this.windowCount++;
         }
-        if (source !== 'sd_sync') {
-            this.sessionWindowCount++;
-        }
+        this.sessionWindowCount++;
         const nfcCount = parseInt(payload.nfc, 10) || 0;
         if (nfcCount > 0) {
             this.nfcCount += nfcCount;
@@ -3088,6 +3158,9 @@ class NexusApp {
     }
 
     async syncWindowToBackend(windowRecord) {
+        const isSim = String(windowRecord.data_source || '').startsWith('simulation');
+        if (isSim && this._ingestInFlight) return;
+
         const p = windowRecord.payload || windowRecord;
         const isLive = this.mode !== 'SIMULATION';
         const rssiVal = (p.rssi !== undefined && p.rssi !== null && !(isLive && p.rssi === 0)) ? p.rssi : null;
@@ -3105,17 +3178,37 @@ class NexusApp {
             data_source: windowRecord.data_source || (this.mode === 'SIMULATION' ? 'simulation' : 'live'),
             is_attack_labelled: windowRecord.is_attack_labelled ?? 0
         };
-        try {
-            await fetch(`${this.getApiBase()}/api/telemetry/ingest`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-Nexus-Key': 'nexus-local-dev-token'
-                },
-                body: JSON.stringify(flatPayload)
-            });
-        } catch (err) {
-            // Non-blocking: fail quietly if backend offline
+
+        const postIngest = async (timeoutMs) => {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+            try {
+                await fetch(`${this.getApiBase()}/api/telemetry/ingest`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Nexus-Key': 'nexus-local-dev-token'
+                    },
+                    body: JSON.stringify(flatPayload),
+                    signal: controller.signal
+                });
+            } catch (err) {
+                // Non-blocking: fail quietly if backend offline
+            } finally {
+                clearTimeout(timeoutId);
+            }
+        };
+
+        if (isSim) {
+            this._ingestInFlight = true;
+            try {
+                await postIngest(4000);
+            } finally {
+                this._ingestInFlight = false;
+            }
+        } else {
+            this._liveIngestQueue = (this._liveIngestQueue || Promise.resolve()).then(() => postIngest(5000));
+            await this._liveIngestQueue;
         }
     }
 
@@ -3519,6 +3612,25 @@ class NexusApp {
             return;
         }
         if (payload.type === 'sd_sync_done') {
+            if (this.allWindows.length > 0) {
+                this.allWindows.sort((a, b) => Number(a.window_id ?? 0) - Number(b.window_id ?? 0));
+                const latestLiveWin = this.allWindows.reduce((maxId, w) => {
+                    const wid = Number(w.window_id ?? 0);
+                    const isSdSync = String(w.data_source || '') === 'sd_sync';
+                    return (!isSdSync && Number.isFinite(wid) && wid > maxId) ? wid : maxId;
+                }, 0);
+                if (latestLiveWin > 0) {
+                    this.windowCount = latestLiveWin;
+                } else {
+                    const maxAny = Number(this.allWindows[this.allWindows.length - 1].window_id ?? 0);
+                    if (Number.isFinite(maxAny) && maxAny > 0) this.windowCount = maxAny;
+                }
+                if (typeof this.rebuildChartFromWindows === 'function') {
+                    this.rebuildChartFromWindows(this.allWindows);
+                } else if (this.chart) {
+                    this.chart.render();
+                }
+            }
             const syncedCount = Number(payload.count ?? 0);
             if (this.opsConsole) {
                 this.opsConsole.showToast('SD SYNC', `Synced ${syncedCount} missed window(s) from ESP32 MicroSD.`, 'info');
@@ -3746,6 +3858,7 @@ class NexusApp {
                     const c2 = c.config_2_adaptive_no_freeze || {};
                     const c3 = c.config_3_adaptive_with_freeze || {};
                     const c4 = c.config_4_nexus_complete || {};
+                    const c5 = c.config_5_hybrid_ewma_ml || {};
 
                     const setNum = (id, val) => {
                         const el = document.getElementById(id);
@@ -3763,6 +3876,8 @@ class NexusApp {
                     setNum('ablFullF1', c4.f1);
                     setNum('ablNexusF1', c4.f1);
                     setNum('ablNexusFpr', c4.fpr);
+                    setNum('abl5F1', c5.f1);
+                    setNum('abl5Fpr', c5.fpr);
 
                     const setGain = (id, val) => {
                         const el = document.getElementById(id);
@@ -3775,6 +3890,10 @@ class NexusApp {
                     setGain('ablFreezeGain', c3.relative_gain);
                     setGain('ablFullGain', c4.relative_gain);
                     setGain('ablNexusGain', c4.relative_gain);
+                    const c5Gain = (c5.relative_gain !== undefined && c5.relative_gain !== null)
+                        ? c5.relative_gain
+                        : (c1.f1 > 0 && c5.f1 !== undefined ? ((c5.f1 - c1.f1) / c1.f1) * 100 : null);
+                    setGain('abl5Gain', c5Gain);
                 }
             })
             .catch(() => {});
@@ -3789,8 +3908,10 @@ class NexusApp {
         let optF1 = null;
         const dbMode = this.mode === 'SIMULATION' ? 'simulation' : 'live';
 
+        const sweepController = new AbortController();
+        const sweepTimeoutId = setTimeout(() => sweepController.abort(), 8000);
         try {
-            const resp = await fetch(`${this.getApiBase()}/api/evaluation/threshold-sweep?mode=${dbMode}`);
+            const resp = await fetch(`${this.getApiBase()}/api/evaluation/threshold-sweep?mode=${dbMode}`, { signal: sweepController.signal });
             if (resp.ok) {
                 const data = await resp.json();
                 const hasLiveAttackWindows = dbMode === 'simulation' || (data && Number(data.labelled_attack_windows ?? 1) > 0);
@@ -3804,6 +3925,8 @@ class NexusApp {
             }
         } catch (e) {
             // Standalone client fallback
+        } finally {
+            clearTimeout(sweepTimeoutId);
         }
 
         const container = canvas.parentElement;
