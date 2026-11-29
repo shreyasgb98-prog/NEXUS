@@ -262,16 +262,10 @@ class SettingsManager {
         }
     }
 
-    async loadSettings() {
-        try {
-            localStorage.removeItem('nexus_api_key');
-        } catch (e) {
-            // Ignore storage errors
-        }
-
+    async refreshDatabaseStatus() {
         // Dynamic Database Pragmas inspection
         try {
-            const res = await fetch('/api/database/status');
+            const res = await fetch(`/api/database/status?mode=${encodeURIComponent(this.getActiveModeParam())}`);
             if (res.ok) {
                 const data = await res.json();
                 const inJournal = document.getElementById('inputSqliteJournal');
@@ -279,18 +273,39 @@ class SettingsManager {
                 const inDbSize = document.getElementById('inputSqliteDbSize');
 
                 if (inJournal && data.journal_mode) {
-                    inJournal.value = `WAL Mode (PRAGMA journal_mode=${data.journal_mode.toUpperCase()})`;
+                    inJournal.value = `WAL Mode (PRAGMA journal_mode=${String(data.journal_mode).toUpperCase()})`;
                 }
-                if (inSync && data.synchronous !== undefined) {
-                    inSync.value = `${data.synchronous.toUpperCase()} (PRAGMA synchronous=${data.synchronous})`;
+                if (inSync) {
+                    const syncLabel = String(data.synchronous_str || data.synchronous || 'normal').toUpperCase();
+                    inSync.value = `${syncLabel} (PRAGMA synchronous=${syncLabel})`;
                 }
-                if (inDbSize && data.size_bytes !== undefined) {
-                    inDbSize.value = `${data.size_bytes.toLocaleString()} bytes (${(data.size_bytes / 1024).toFixed(1)} KB)`;
+                const sizeBytes = Number(data.size_bytes ?? data.database_size_bytes);
+                const freeBytes = Number(data.free_bytes ?? 0);
+                const usedBytes = Number(data.used_bytes ?? sizeBytes);
+                if (inDbSize && Number.isFinite(sizeBytes)) {
+                    const fmtBytes = (b) => b >= 1024 * 1024
+                        ? `${(b / (1024 * 1024)).toFixed(2)} MB`
+                        : `${(b / 1024).toFixed(1)} KB`;
+                    if (Number.isFinite(freeBytes) && freeBytes >= 65536 && Number.isFinite(usedBytes)) {
+                        inDbSize.value = `${sizeBytes.toLocaleString()} bytes (${fmtBytes(sizeBytes)} | ${fmtBytes(usedBytes)} active)`;
+                    } else {
+                        inDbSize.value = `${sizeBytes.toLocaleString()} bytes (${fmtBytes(sizeBytes)})`;
+                    }
                 }
             }
         } catch (e) {
             // Standalone fallback
         }
+    }
+
+    async loadSettings() {
+        try {
+            localStorage.removeItem('nexus_api_key');
+        } catch (e) {
+            // Ignore storage errors
+        }
+
+        await this.refreshDatabaseStatus();
 
         // Load non-secret local preferences
         try {

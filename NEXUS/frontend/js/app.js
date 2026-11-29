@@ -2292,8 +2292,13 @@ class NexusApp {
 
         // Load mode-specific settings profile
         this.loadModeSettings(newMode);
-        if ((newMode === 'SIMULATION' || newMode === 'LIVE') && this.settingsManager && typeof this.settingsManager.loadMlStatus === 'function') {
-            this.settingsManager.loadMlStatus();
+        if ((newMode === 'SIMULATION' || newMode === 'LIVE') && this.settingsManager) {
+            if (typeof this.settingsManager.loadMlStatus === 'function') {
+                this.settingsManager.loadMlStatus();
+            }
+            if (typeof this.settingsManager.refreshDatabaseStatus === 'function') {
+                this.settingsManager.refreshDatabaseStatus();
+            }
         }
 
         const warningStrip = document.getElementById('modeWarningStrip');

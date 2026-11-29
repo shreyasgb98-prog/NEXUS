@@ -873,13 +873,13 @@ def get_baseline_info():
     return {"state": state, "metrics": metrics}
 
 @app.get("/api/database/status")
-def get_database_status():
-    conn = get_connection()
+def get_database_status(mode: Optional[str] = None):
+    db_mode_key = resolve_db_mode(mode_param=mode)
+    conn = get_connection(db_mode=db_mode_key)
     try:
-        res = fetch_database_status(conn)
+        return fetch_database_status(conn)
     finally:
         conn.close()
-    return res
 
 @app.post("/api/settings")
 def update_settings(payload: SettingsPayload):

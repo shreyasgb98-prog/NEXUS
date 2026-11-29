@@ -6,23 +6,16 @@ backend/.venv/
 # Python Cache
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.coverage
+*$py.class
 
-# SQLite Runtime Databases & Vault/Prefs
-database/*.db
-database/*.db-wal
-database/*.db-shm
-database/rag_index/
-database/.vault_key
-database/.ui_prefs.json
+# SQLite temporary WAL / Journal files
 *.db-journal
 *.db-wal
 *.db-shm
 
-# Secrets, Keys & Logs
-.env
-.env.*
-*.key
-.vault_key
+# Testing
+.pytest_cache/
+.coverage
+
+# Logs
 *.log

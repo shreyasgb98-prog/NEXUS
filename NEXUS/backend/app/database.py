@@ -131,7 +131,12 @@ def fetch_database_status(conn: Optional[sqlite3.Connection] = None) -> Dict[str
         cursor.execute("PRAGMA page_size;")
         page_size = int(cursor.fetchone()[0])
 
+        cursor.execute("PRAGMA freelist_count;")
+        freelist_count = int(cursor.fetchone()[0])
+
         database_bytes = page_count * page_size
+        used_bytes = max(0, (page_count - freelist_count) * page_size)
+        free_bytes = max(0, freelist_count * page_size)
 
         cursor.execute("SELECT count(id) FROM telemetry_windows;")
         telemetry_windows_count = int(cursor.fetchone()[0])
@@ -152,6 +157,9 @@ def fetch_database_status(conn: Optional[sqlite3.Connection] = None) -> Dict[str
             "foreign_keys": foreign_keys,
             "busy_timeout": busy_timeout,
             "size_bytes": database_bytes,
+            "used_bytes": used_bytes,
+            "free_bytes": free_bytes,
+            "freelist_count": freelist_count,
             "telemetry_rows": telemetry_windows_count,
             "incident_rows": incidents_count,
             "whitelist_rows": hardware_whitelist_count,
