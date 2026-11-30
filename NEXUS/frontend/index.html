@@ -145,9 +145,13 @@
         <div id="replayToolbar" class="toolbar-group replay-bar" style="display: none;">
             <input type="file" id="inputCsvReplay" style="display: none;" accept=".csv">
             <button id="btnLoadCsv" class="tool-btn"><svg class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 2h4l1 1h5v7H1V2zm1 2v5h8V4H2z" fill="currentColor"/></svg><span class="btn-label">Load CSV</span></button>
+            <button type="button" id="btnClearCsv" class="tool-btn" title="Unload loaded CSV">Clear</button>
             <button id="btnReplayPlayPause" class="tool-btn"><svg id="iconReplayPlayPause" class="win-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true"><polygon points="3,2 10,6 3,10" fill="currentColor"/></svg><span class="btn-label">Play</span></button>
             <input type="range" id="replayScrubber" class="replay-scrubber" min="0" max="0" value="0">
             <span id="replayProgressText" class="font-mono toolbar-subtext">0 / 0</span>
+            <button type="button" class="tool-btn replay-speed-btn active" data-speed="1" title="1x Replay Speed">1x</button>
+            <button type="button" class="tool-btn replay-speed-btn" data-speed="2" title="2x Replay Speed">2x</button>
+            <button type="button" class="tool-btn replay-speed-btn" data-speed="5" title="5x Replay Speed">5x</button>
         </div>
 
         <!-- Reload Depth Selector & Hydration -->

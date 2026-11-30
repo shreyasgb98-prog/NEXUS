@@ -362,19 +362,18 @@ html, body, .workstation-app, .workstation-body {
    ========================================================================== */
 .workstation-toolbar,
 .telemetry-controls {
-    height: 32px;
     min-height: 32px;
     background: var(--bg-panel);
     border-top: 1px solid var(--bevel-light);
     border-bottom: 1px solid var(--bevel-dark);
     display: flex;
     align-items: center;
-    flex-wrap: nowrap; /* Prevent second-row overflow */
+    flex-wrap: wrap;
+    row-gap: 2px;
     max-width: 100%;
     box-sizing: border-box;
     gap: 4px;
-    padding: 0 6px;
-    overflow: hidden;
+    padding: 3px 6px;
     user-select: none;
 }
 
@@ -512,10 +511,20 @@ button:disabled {
 
 /* Replay Scrubber */
 .replay-scrubber {
-    width: 100px;
+    width: 76px;
     height: 14px;
     accent-color: var(--accent-sky);
     cursor: pointer;
+}
+
+#replayProgressText {
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.replay-speed-btn {
+    padding: 2px 6px;
+    min-width: 24px;
 }
 
 /* Warning Strip */

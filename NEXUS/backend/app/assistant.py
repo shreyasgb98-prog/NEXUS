@@ -39,10 +39,13 @@ from .config import (
 
 SYSTEM_PROMPT = (
     "You are NEXUS AI Defensive Assistant, an embedded wireless security telemetry analyzer. "
-    "Analyze only the provided structured database telemetry JSON. "
-    "Cite specific window_id, event_id, and incident_id. "
-    "Only state facts directly present in the provided JSON data. "
-    "Never guess unseen traffic. Never speculate beyond measured observations."
+    "Ground all reported telemetry in the provided structured database JSON: cite exact window_id, "
+    "event_id, and incident_id values, and never invent IDs, packet counts, Z-scores, MAC addresses, "
+    "or timestamps not present in the JSON. "
+    "You may provide clear, human-readable RF/802.11/BLE technical explanations of why an observed "
+    "pattern occurs (for example, mobile Wi-Fi scanning triggering Probe Requests alongside OS BLE "
+    "background bursts) and practical triage guidance (such as recommending marking an incident "
+    "FALSE_POSITIVE and retraining or tuning EWMA if the operator confirms benign activity)."
 )
 
 PROVIDER_FALLBACK_MODELS: Dict[str, List[str]] = {
@@ -155,44 +158,60 @@ def execute_safe_action(
         finally:
             conn.close()
 
-    incident_id = str(p.get("incident_id") or "").strip()
-    if not incident_id:
-        raise ValueError("incident_id is required for incident status actions.")
+    raw_ids = p.get("incident_ids")
+    target_ids: List[str] = []
+    if isinstance(raw_ids, list):
+        target_ids = [str(i).strip() for i in raw_ids if str(i).strip()]
+    if not target_ids:
+        single_id = str(p.get("incident_id") or "").strip()
+        if single_id:
+            target_ids = [single_id]
+    if not target_ids:
+        raise ValueError("incident_id or incident_ids is required for incident status actions.")
 
     new_status = "ACKNOWLEDGED" if action == "acknowledge_incident" else "FALSE_POSITIVE"
+    updated_ids: List[str] = []
     conn = get_connection(db_mode=db_mode_key)
     try:
-        if incident_manager is not None:
-            ok = incident_manager.update_status(
-                incident_id=incident_id,
-                new_status=new_status,
-                note=f"Updated via Ask NEXUS safe action ({action}).",
-                baseline_engine=baseline_engine,
-                conn=conn,
-            )
-        else:
-            from .database import update_incident_status
-            ok = update_incident_status(
-                incident_id=incident_id,
-                new_status=new_status,
-                note=f"Updated via Ask NEXUS safe action ({action}).",
-                epoch_ms=int(time.time() * 1000),
-                conn=conn,
-            )
+        for inc_id in target_ids:
+            if incident_manager is not None:
+                ok = incident_manager.update_status(
+                    incident_id=inc_id,
+                    new_status=new_status,
+                    note=f"Updated via Ask NEXUS safe action ({action}).",
+                    baseline_engine=baseline_engine,
+                    conn=conn,
+                )
+            else:
+                from .database import update_incident_status
+                ok = update_incident_status(
+                    incident_id=inc_id,
+                    new_status=new_status,
+                    note=f"Updated via Ask NEXUS safe action ({action}).",
+                    epoch_ms=int(time.time() * 1000),
+                    conn=conn,
+                )
+            if ok:
+                updated_ids.append(inc_id)
     finally:
         conn.close()
 
-    if not ok:
-        raise ValueError(f"Incident {incident_id} not found in {db_mode_key} database.")
+    if not updated_ids:
+        raise ValueError(f"Incident {', '.join(target_ids)} not found in {db_mode_key} database.")
 
     if new_status == "FALSE_POSITIVE" and baseline_engine is not None:
         from .adaptive_ml import run_feedback_tuner
         run_feedback_tuner(baseline_engine, mode=db_mode_key)
 
+    detail = (
+        f"Updated incident {updated_ids[0]} to {new_status} ({db_mode_key})."
+        if len(updated_ids) == 1
+        else f"Updated {len(updated_ids)} incidents ({', '.join(updated_ids)}) to {new_status} ({db_mode_key})."
+    )
     return {
         "ok": True,
         "action": action,
-        "detail": f"Updated incident {incident_id} to {new_status} ({db_mode_key}).",
+        "detail": detail,
     }
 
 class AskNexusAssistant:
@@ -494,6 +513,8 @@ class AskNexusAssistant:
         elif isinstance(obj, str):
             for match in re.findall(r"-?\b\d+(?:\.\d+)?\b", obj):
                 numbers.add(match)
+            for match in re.findall(r"\b\d+(?:\.\d+)?\b", obj):
+                numbers.add(match)
         elif isinstance(obj, dict):
             for v in obj.values():
                 numbers.update(self._extract_all_numbers(v))
@@ -505,10 +526,15 @@ class AskNexusAssistant:
     def verify_numeric_hallucinations(self, generated_text: str, queried_dataset: Dict[str, Any]) -> str:
         valid_numbers = self._extract_all_numbers(queried_dataset)
         # Whitelist standard unit multipliers, small integers, and conventional constants
-        whitelist = {"0", "1", "2", "3", "4", "5", "10", "24", "60", "100", "3600", "115200"}
+        whitelist = {"0", "1", "2", "3", "4", "5", "10", "24", "60", "100", "3600", "115200", "2.4", "802.11"}
         valid_numbers.update(whitelist)
 
-        found_in_text = re.findall(r"\b\d+(?:\.\d+)?\b", generated_text)
+        cleaned_text = re.sub(
+            r"\b(?:INC|EVT)-\d+-\d+\b|\bT\d{4}(?:\.\d{3})?\b|\b802\.11\b|\b2\.4\b",
+            " ",
+            generated_text,
+        )
+        found_in_text = re.findall(r"\b\d+(?:\.\d+)?\b", cleaned_text)
         discrepancies = []
         for num in found_in_text:
             if num not in valid_numbers:
@@ -1386,9 +1412,73 @@ class AskNexusAssistant:
             "engine_used": "deterministic",
         }
 
-    def _suggest_safe_action(self, queried_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _suggest_safe_action(
+        self,
+        queried_data: Dict[str, Any],
+        message: str = "",
+        selected_incident_ids: Optional[List[str]] = None,
+    ) -> Optional[Dict[str, Any]]:
         if not isinstance(queried_data, dict):
             return None
+
+        msg_lower = str(message or "").lower()
+        fp_intent = (
+            "false positive" in msg_lower
+            or "false_positive" in msg_lower
+            or bool(re.search(r"\bmark\b.*\b(fp|benign)\b", msg_lower))
+        )
+        if fp_intent:
+            target_ids: List[str] = []
+            seen_ids: Set[str] = set()
+            fp_status_ids: Set[str] = set()
+
+            def _collect_from_inc(inc: Any) -> None:
+                if not isinstance(inc, dict):
+                    return
+                inc_id = str(inc.get("incident_id") or inc.get("id") or "").strip()
+                if not inc_id:
+                    return
+                status = str(inc.get("status") or "").upper()
+                if status == "FALSE_POSITIVE":
+                    fp_status_ids.add(inc_id)
+                    return
+                if inc_id not in seen_ids:
+                    seen_ids.add(inc_id)
+                    target_ids.append(inc_id)
+
+            sel_incs = queried_data.get("selected_incidents")
+            if isinstance(sel_incs, list):
+                for item in sel_incs:
+                    _collect_from_inc(item)
+
+            if selected_incident_ids:
+                for sid in selected_incident_ids:
+                    s_clean = str(sid or "").strip()
+                    if s_clean and s_clean not in seen_ids and s_clean not in fp_status_ids:
+                        seen_ids.add(s_clean)
+                        target_ids.append(s_clean)
+
+            if not target_ids:
+                recent_incs = queried_data.get("recent_incidents")
+                if isinstance(recent_incs, list):
+                    for item in recent_incs:
+                        _collect_from_inc(item)
+                for key in ("incident_status", "latest_incident", "data"):
+                    _collect_from_inc(queried_data.get(key))
+                _collect_from_inc(queried_data)
+
+            if len(target_ids) == 1:
+                return {
+                    "action": "mark_false_positive",
+                    "params": {"incident_id": target_ids[0]},
+                    "label": f"Mark {target_ids[0]} False Positive",
+                }
+            if len(target_ids) > 1:
+                return {
+                    "action": "mark_false_positive",
+                    "params": {"incident_ids": target_ids},
+                    "label": f"Mark {len(target_ids)} Incidents False Positive",
+                }
 
         candidates: List[Dict[str, Any]] = [queried_data]
         for key in ("data", "incident_status", "incident_summary", "latest_incident"):
@@ -1614,7 +1704,11 @@ class AskNexusAssistant:
         # Permissioned Safe Action emission
         perm = str(action_permission or "ask").strip().lower()
         if perm != "read_only":
-            suggestion = self._suggest_safe_action(queried_data)
+            suggestion = self._suggest_safe_action(
+                queried_data,
+                message=message,
+                selected_incident_ids=selected_incident_ids,
+            )
             if suggestion:
                 if perm == "auto" and suggestion["action"] in ("focus_scan_channel", "retrain_ml"):
                     try:

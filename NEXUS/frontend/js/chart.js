@@ -32,15 +32,17 @@ class TelemetryChart {
             const rect = this.canvas.getBoundingClientRect();
             const x = e.clientX - rect.left;
             const width = rect.width;
-            const leftPad = 135;
+            const leftPad = 145;
             const rightPad = 20;
             const plotWidth = width - leftPad - rightPad;
+            const visible = this.getVisibleHistory();
 
-            if (x >= leftPad && x <= width - rightPad && this.history.length > 1) {
-                const step = plotWidth / (this.maxPoints - 1);
-                const offset = this.maxPoints - this.history.length;
+            if (x >= leftPad && x <= width - rightPad && visible.length > 1 && plotWidth > 0) {
+                const effectiveMax = Math.min(this.maxPoints, Math.max(65, visible.length));
+                const step = plotWidth / Math.max(1, effectiveMax - 1);
+                const offset = Math.max(0, effectiveMax - visible.length);
                 const idx = Math.round((x - leftPad) / step) - offset;
-                if (idx >= 0 && idx < this.history.length) {
+                if (idx >= 0 && idx < visible.length) {
                     this.hoverIndex = idx;
                 } else {
                     this.hoverIndex = -1;
@@ -71,9 +73,14 @@ class TelemetryChart {
         this.render();
     }
 
+    getVisibleHistory() {
+        return this.maxPoints > 0 ? this.history.slice(-this.maxPoints) : this.history;
+    }
+
     addMultiPoint(point) {
         this.history.push(point);
-        if (this.history.length > this.maxPoints) {
+        const bufferLimit = Math.max(this.maxPoints, 500);
+        while (this.history.length > bufferLimit) {
             this.history.shift();
         }
         this.render();
@@ -203,7 +210,8 @@ class TelemetryChart {
         ctx.fillStyle = palette.bg;
         ctx.fillRect(0, 0, width, height);
 
-        if (this.history.length < 2) {
+        const visible = this.getVisibleHistory();
+        if (visible.length < 2) {
             ctx.fillStyle = palette.emptyText;
             ctx.font = '11px Consolas, monospace';
             ctx.textAlign = 'left';
@@ -220,11 +228,12 @@ class TelemetryChart {
         if (plotWidth <= 0 || totalPlotHeight <= 0) return;
         const trackHeight = totalPlotHeight / this.tracks.length;
 
-        const step = plotWidth / (this.maxPoints - 1);
-        const offset = this.maxPoints - this.history.length;
+        const effectiveMax = Math.min(this.maxPoints, Math.max(65, visible.length));
+        const step = plotWidth / Math.max(1, effectiveMax - 1);
+        const offset = Math.max(0, effectiveMax - visible.length);
 
         // 1. Render Grouped Contiguous Attack Windows across all tracks
-        this.renderContiguousAttackSpans(ctx, offset, step, leftPad, topPad, totalPlotHeight, palette);
+        this.renderContiguousAttackSpans(ctx, offset, step, leftPad, topPad, totalPlotHeight, palette, visible);
 
         // 2. Render each of the 4 synchronized tracks
         this.tracks.forEach((track, tIdx) => {
@@ -247,27 +256,27 @@ class TelemetryChart {
                 return;
             }
 
-            this.renderTrack(ctx, track, tIdx, trackTop, trackBottom, trackHeight, offset, step, leftPad, plotWidth, palette);
+            this.renderTrack(ctx, track, tIdx, trackTop, trackBottom, trackHeight, offset, step, leftPad, plotWidth, palette, visible);
         });
 
         // 3. Render time / window X-axis labels at bottom
-        this.renderXAxis(ctx, offset, step, leftPad, width, height, bottomPad, palette);
+        this.renderXAxis(ctx, offset, step, leftPad, width, height, bottomPad, palette, visible);
 
         // 4. Render window highlight line if triggered via chat badge
         if (this.highlightedWindowId != null) {
-            this.renderWindowHighlight(ctx, offset, step, leftPad, topPad, totalPlotHeight, palette);
+            this.renderWindowHighlight(ctx, offset, step, leftPad, topPad, totalPlotHeight, palette, visible);
         }
 
         // 5. Render interactive crosshair scrubber and tooltip if hovering
-        if (this.hoverIndex >= 0 && this.hoverIndex < this.history.length) {
-            this.renderScrubber(ctx, offset, step, leftPad, topPad, totalPlotHeight, width, palette);
+        if (this.hoverIndex >= 0 && this.hoverIndex < visible.length) {
+            this.renderScrubber(ctx, offset, step, leftPad, topPad, totalPlotHeight, width, palette, visible);
         }
     }
 
-    renderContiguousAttackSpans(ctx, offset, step, leftPad, topPad, totalPlotHeight, palette) {
+    renderContiguousAttackSpans(ctx, offset, step, leftPad, topPad, totalPlotHeight, palette, visible = this.getVisibleHistory()) {
         let spanStart = -1;
-        for (let i = 0; i < this.history.length; i++) {
-            const pt = this.history[i];
+        for (let i = 0; i < visible.length; i++) {
+            const pt = visible[i];
             const hasSignal =
                 (pt.signals?.deauth?.observed || 0) > 0 ||
                 (pt.signals?.rogue?.observed || 0) > 0 ||
@@ -283,7 +292,7 @@ class TelemetryChart {
             }
         }
         if (spanStart !== -1) {
-            this.drawAttackSpan(ctx, spanStart, this.history.length - 1, offset, step, leftPad, topPad, totalPlotHeight, palette);
+            this.drawAttackSpan(ctx, spanStart, visible.length - 1, offset, step, leftPad, topPad, totalPlotHeight, palette);
         }
     }
 
@@ -309,7 +318,7 @@ class TelemetryChart {
         }
     }
 
-    renderTrack(ctx, track, tIdx, trackTop, trackBottom, trackHeight, offset, step, leftPad, plotWidth, palette) {
+    renderTrack(ctx, track, tIdx, trackTop, trackBottom, trackHeight, offset, step, leftPad, plotWidth, palette, visible = this.getVisibleHistory()) {
         const trackColors = palette.tracks[track.key] || { color: track.color, bg: track.bg };
 
         // Optional light-mode coordinate gridline at mid-track
@@ -332,7 +341,7 @@ class TelemetryChart {
 
         // Calculate dynamic max value for track
         let maxVal = 2;
-        this.history.forEach(pt => {
+        visible.forEach(pt => {
             const sig = pt.signals ? pt.signals[track.key] : null;
             if (sig) {
                 const upper = sig.mean + (3 * sig.sd);
@@ -353,7 +362,7 @@ class TelemetryChart {
         const observedPts = [];
         const envelopePts = [];
 
-        this.history.forEach((pt, i) => {
+        visible.forEach((pt, i) => {
             const sig = pt.signals ? pt.signals[track.key] : null;
             if (!sig) return;
             const x = leftPad + ((i + offset) * step);
@@ -416,7 +425,7 @@ class TelemetryChart {
         }
 
         // Track Sidebar Label & Current Telemetry Value
-        const latest = this.history[this.history.length - 1];
+        const latest = visible[visible.length - 1];
         const latestSig = latest && latest.signals ? latest.signals[track.key] : null;
         const latestVal = latestSig ? latestSig.observed : 0;
         const latestMean = latestSig ? latestSig.mean.toFixed(1) : '0.0';
@@ -454,17 +463,17 @@ class TelemetryChart {
         }
     }
 
-    renderXAxis(ctx, offset, step, leftPad, width, height, bottomPad, palette) {
+    renderXAxis(ctx, offset, step, leftPad, width, height, bottomPad, palette, visible = this.getVisibleHistory()) {
         ctx.font = '10px Consolas, monospace';
         ctx.textAlign = 'center';
 
-        const last = this.history.length > 0 ? this.history[this.history.length - 1] : null;
-        const xNow = last ? Math.min(leftPad + ((this.history.length - 1 + offset) * step), width - 52) : -999;
+        const last = visible.length > 0 ? visible[visible.length - 1] : null;
+        const xNow = last ? Math.min(leftPad + ((visible.length - 1 + offset) * step), width - 52) : -999;
 
-        const labelInterval = 10;
+        const labelInterval = Math.max(10, Math.ceil(68 / Math.max(step, 0.5)));
         ctx.fillStyle = palette.axisText;
-        for (let i = 0; i < this.history.length; i += labelInterval) {
-            const pt = this.history[i];
+        for (let i = 0; i < visible.length; i += labelInterval) {
+            const pt = visible[i];
             const x = leftPad + ((i + offset) * step);
 
             // Suppress periodic tick label if distance to trailing (NOW) label is < 38px
@@ -481,8 +490,8 @@ class TelemetryChart {
         }
     }
 
-    renderWindowHighlight(ctx, offset, step, leftPad, topPad, totalPlotHeight, palette) {
-        const idx = this.history.findIndex(pt => pt.window_id === this.highlightedWindowId);
+    renderWindowHighlight(ctx, offset, step, leftPad, topPad, totalPlotHeight, palette, visible = this.getVisibleHistory()) {
+        const idx = visible.findIndex(pt => pt.window_id === this.highlightedWindowId);
         if (idx !== -1) {
             const x = leftPad + ((idx + offset) * step);
             ctx.strokeStyle = palette.highlightColor;
@@ -501,8 +510,8 @@ class TelemetryChart {
         }
     }
 
-    renderScrubber(ctx, offset, step, leftPad, topPad, totalPlotHeight, width, palette) {
-        const pt = this.history[this.hoverIndex];
+    renderScrubber(ctx, offset, step, leftPad, topPad, totalPlotHeight, width, palette, visible = this.getVisibleHistory()) {
+        const pt = visible[this.hoverIndex];
         if (!pt) return;
         const x = leftPad + ((this.hoverIndex + offset) * step);
 

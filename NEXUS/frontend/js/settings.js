@@ -416,25 +416,25 @@ class SettingsManager {
             this._mlStatusLoaded = true;
             const data = await resp.json();
 
-            const stateStr = String(data.model_state || data.state || 'WARMUP').toUpperCase();
-            const cleanCount = Number(data.clean_windows ?? data.training_samples ?? 0);
-            const isActive = stateStr === 'ACTIVE' || stateStr === 'READY';
+            const isActive = Boolean(data.ml_ready) || ['ACTIVE', 'READY'].includes(String(data.model_state || data.state || '').toUpperCase());
+            const cleanCount = Number(data.sample_count ?? data.clean_windows ?? data.training_samples ?? 0);
+            const minSamples = Number(data.min_samples ?? 60);
 
             if (badge) {
-                badge.textContent = isActive ? `ACTIVE (${cleanCount} clean)` : `WARMUP (${cleanCount}/60)`;
+                badge.textContent = isActive ? `ACTIVE (${cleanCount} clean)` : `WARMUP (${cleanCount}/${minSamples})`;
                 badge.classList.toggle('configured', isActive);
             }
             if (statusBarMl) {
-                statusBarMl.textContent = isActive ? `ML: ACTIVE (${cleanCount})` : `ML: WARMUP (${cleanCount}/60)`;
+                statusBarMl.textContent = isActive ? `ML: ACTIVE (${cleanCount})` : `ML: WARMUP (${cleanCount}/${minSamples})`;
             }
 
-            const alphaVal = Number(data.active_alpha ?? data.alpha ?? 0.90);
-            const zVal = Number(data.active_z_threshold ?? data.z_threshold ?? 3.50);
+            const alphaVal = Number(data.ewma_alpha ?? data.active_alpha ?? data.alpha ?? 0.90);
+            const zVal = Number(data.z_threshold ?? data.active_z_threshold ?? 3.50);
             if (paramsEl) {
                 paramsEl.textContent = `${alphaVal.toFixed(2)} / ${zVal.toFixed(2)}`;
             }
 
-            const fpRate = Number(data.analyst_fp_rate ?? data.fp_rate ?? 0);
+            const fpRate = Number(data.fp_stats?.fp_rate ?? data.analyst_fp_rate ?? data.fp_rate ?? 0);
             const fpPct = fpRate <= 1 && fpRate > 0 ? fpRate * 100 : fpRate;
             if (fpEl) {
                 fpEl.textContent = `${fpPct.toFixed(1)}%`;
@@ -446,10 +446,13 @@ class SettingsManager {
                     auditBody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: var(--text-muted);">No calibration events recorded.</td></tr>';
                 } else {
                     auditBody.innerHTML = auditRows.slice(0, 20).map(row => {
-                        const ts = row.timestamp ? new Date(row.timestamp).toLocaleTimeString() : (row.time || '--');
+                        const rawTs = row.created_at_ms ?? row.timestamp;
+                        const ts = rawTs ? new Date(rawTs).toLocaleTimeString() : (row.time || '--');
                         const src = row.source || row.engine || 'SYSTEM';
-                        const a = row.alpha !== undefined ? Number(row.alpha).toFixed(2) : '--';
-                        const z = row.z_threshold !== undefined ? Number(row.z_threshold).toFixed(2) : '--';
+                        const rawAlpha = row.new_alpha ?? row.alpha;
+                        const a = rawAlpha !== undefined && rawAlpha !== null ? Number(rawAlpha).toFixed(2) : '--';
+                        const rawZ = row.new_z ?? row.z_threshold;
+                        const z = rawZ !== undefined && rawZ !== null ? Number(rawZ).toFixed(2) : '--';
                         const rat = String(row.rationale || '--');
                         return `<tr><td>${ts}</td><td>${src}</td><td>${a}</td><td>${z}</td><td title="${rat.replace(/"/g, '&quot;')}" style="max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${rat}</td></tr>`;
                     }).join('');

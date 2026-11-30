@@ -569,7 +569,7 @@ class NexusAssistant {
                     if (app && app.settingsManager && typeof app.settingsManager.loadMlStatus === 'function') {
                         app.settingsManager.loadMlStatus();
                     }
-                    if (app && typeof app.hydrateFromBackend === 'function' && (payloadObj.action || '').includes('incident')) {
+                    if (app && typeof app.hydrateFromBackend === 'function' && ((payloadObj.action || '').includes('incident') || payloadObj.action === 'mark_false_positive')) {
                         app.hydrateFromBackend(mode);
                     }
                 } catch (err) {

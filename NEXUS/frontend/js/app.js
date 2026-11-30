@@ -647,10 +647,14 @@ class NexusApp {
 
         // Replay Mode Controls
         const btnLoadCsv = document.getElementById('btnLoadCsv');
+        const btnClearCsv = document.getElementById('btnClearCsv');
         const inputCsv = document.getElementById('inputCsvReplay');
         if (btnLoadCsv && inputCsv) {
             btnLoadCsv.onclick = () => inputCsv.click();
             inputCsv.onchange = (e) => this.handleCsvFileSelected(e);
+        }
+        if (btnClearCsv) {
+            btnClearCsv.onclick = () => this.clearReplayCsv();
         }
         const btnReplayPlay = document.getElementById('btnReplayPlayPause');
         if (btnReplayPlay) {
@@ -781,6 +785,7 @@ class NexusApp {
             }
             if (savedDepth !== null) selReloadDepth.value = savedDepth;
             selReloadDepth.onchange = () => {
+                if (this.mode === 'REPLAY') return;
                 const newDepth = parseInt(selReloadDepth.value, 10);
                 localStorage.setItem('nexus_reload_depth', selReloadDepth.value);
                 if (newDepth > 0 && this.allWindows.length >= newDepth) {
@@ -819,6 +824,7 @@ class NexusApp {
         const btnReloadHistory = document.getElementById('btnReloadHistory');
         if (btnReloadHistory) {
             btnReloadHistory.onclick = () => {
+                if (this.mode === 'REPLAY') return;
                 const depth = parseInt(localStorage.getItem('nexus_reload_depth') || '100', 10);
                 this._announcePhase2Complete = (depth === 0 || isNaN(depth) || depth > 100);
                 this.hydrateFromBackend().then(() => {
@@ -2381,6 +2387,8 @@ class NexusApp {
         const btnToggleLab = document.getElementById('btnToggleLabMode');
         const menuRunDemo = document.getElementById('menuRunDemoScenario');
         const menuToggleLab = document.getElementById('menuToggleLab');
+        const selReloadDepth = document.getElementById('selectReloadDepth');
+        const btnReloadHistory = document.getElementById('btnReloadHistory');
 
         if (btnSim) btnSim.classList.toggle('active', newMode === 'SIMULATION');
         if (btnLive) btnLive.classList.toggle('active', newMode === 'LIVE');
@@ -2391,6 +2399,8 @@ class NexusApp {
         if (btnToggleLab) btnToggleLab.style.display = (newMode === 'SIMULATION') ? 'inline-flex' : 'none';
         if (menuRunDemo) menuRunDemo.disabled = (newMode !== 'SIMULATION');
         if (menuToggleLab) menuToggleLab.disabled = (newMode !== 'SIMULATION');
+        if (selReloadDepth) selReloadDepth.disabled = (newMode === 'REPLAY');
+        if (btnReloadHistory) btnReloadHistory.disabled = (newMode === 'REPLAY');
         this.applyLabModeVisibility();
 
         if (replayToolbar) {
@@ -3067,7 +3077,7 @@ class NexusApp {
 
             // Hook Incident Management Workflow & Audio Alerts
             const incident = this.incidentManager.createIncidentFromAlert(alertRecord);
-            if (incident) {
+            if (incident && source !== 'replay.csv' && this.mode !== 'REPLAY') {
                 this.syncIncidentToBackend(alertRecord, incident);
             }
         }
@@ -3137,8 +3147,10 @@ class NexusApp {
             this.allWindows.shift();
         }
 
-        // Asynchronously dispatch window to backend SQLite database
-        this.syncWindowToBackend(windowRecord);
+        // Asynchronously dispatch window to backend SQLite database (never persist Replay CSV)
+        if (source !== 'replay.csv' && this.mode !== 'REPLAY') {
+            this.syncWindowToBackend(windowRecord);
+        }
 
         // Update Benchmark Metrics
         this.computeAndRenderDetectorMetrics();
@@ -3158,6 +3170,7 @@ class NexusApp {
     }
 
     async syncWindowToBackend(windowRecord) {
+        if (windowRecord.data_source === 'replay.csv' || this.mode === 'REPLAY') return;
         const isSim = String(windowRecord.data_source || '').startsWith('simulation');
         if (isSim && this._ingestInFlight) return;
 
@@ -4201,6 +4214,29 @@ class NexusApp {
             this.replayTimer = null;
         }
         this.updateReplayBtn(false);
+    }
+
+    clearReplayCsv() {
+        this.stopReplay();
+        this.replayWindows = [];
+        this.replayIndex = 0;
+
+        const inputCsv = document.getElementById('inputCsvReplay');
+        if (inputCsv) inputCsv.value = '';
+
+        const scrubber = document.getElementById('replayScrubber');
+        if (scrubber) {
+            scrubber.min = 0;
+            scrubber.max = 0;
+            scrubber.value = 0;
+        }
+
+        const progressText = document.getElementById('replayProgressText');
+        if (progressText) {
+            progressText.textContent = '0 / 0';
+        }
+
+        this.resetTelemetryState();
     }
 
     toggleReplayPlayback() {
