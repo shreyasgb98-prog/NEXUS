@@ -864,6 +864,8 @@ def purge_simulations():
         purge_simulation_database(conn)
     finally:
         conn.close()
+    ml_models["sim"] = AdaptiveRFModel()
+    _ml_clean_counter["sim"] = 0
     return {"status": "purged", "message": "Simulation database cleared successfully."}
 
 @app.get("/api/alerts/rolling")
@@ -1143,12 +1145,16 @@ def reset_telemetry_state(mode: Optional[str] = None):
             purge_simulation_database(conn)
         finally:
             conn.close()
+        ml_models["sim"] = AdaptiveRFModel()
+        _ml_clean_counter["sim"] = 0
     elif resolved == "live":
         conn = get_connection(db_mode="live")
         try:
             reset_telemetry_database(conn)
         finally:
             conn.close()
+        ml_models["live"] = AdaptiveRFModel()
+        _ml_clean_counter["live"] = 0
     else:
         live_conn = get_connection(db_mode="live")
         try:
@@ -1160,6 +1166,10 @@ def reset_telemetry_state(mode: Optional[str] = None):
             purge_simulation_database(sim_conn)
         finally:
             sim_conn.close()
+        ml_models["live"] = AdaptiveRFModel()
+        ml_models["sim"] = AdaptiveRFModel()
+        _ml_clean_counter["live"] = 0
+        _ml_clean_counter["sim"] = 0
 
     return {"status": "database_reset_ok"}
 

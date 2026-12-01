@@ -602,6 +602,14 @@ class NexusApp {
                 } catch (err) {
                     // Non-blocking: fail quietly if backend offline
                 }
+                if (resetOk && this.settingsManager) {
+                    if (typeof this.settingsManager.loadMlStatus === 'function') {
+                        this.settingsManager.loadMlStatus();
+                    }
+                    if (typeof this.settingsManager.refreshDatabaseStatus === 'function') {
+                        this.settingsManager.refreshDatabaseStatus();
+                    }
+                }
                 if (dbMode === 'live' && this.serialReceiver && this.serialReceiver.port && this.serialReceiver.sendSerialCommand) {
                     await this.serialReceiver.sendSerialCommand({ cmd: 'win_reset' });
                 }
@@ -1063,23 +1071,34 @@ class NexusApp {
         this.setMode(savedMode, true);
 
         // Startup hydration from backend SQLite before starting live simulation ticks
-        if (this.mode !== 'REPLAY') {
-            this.hydrateFromBackend().then(() => {
+        const hydratePromise = this.mode !== 'REPLAY'
+            ? this.hydrateFromBackend().then(() => {
                 if (this.chart) this.chart.render();
                 if (savedMode === 'SIMULATION') {
                     this.startSimulation();
                 }
-            });
-        }
+            })
+            : Promise.resolve();
 
         if (savedMode === 'LIVE' && this.serialReceiver) {
-            this.serialReceiver.autoConnect(115200).then(connected => {
+            this.serialReceiver.autoConnect(115200).then(async connected => {
                 if (connected) {
+                    await hydratePromise;
                     this.updateOperationalKpis();
                     this.updateNodeStatusDisplay();
                     this.updateNodeHealthCard();
                     if (this.opsConsole) {
                         this.opsConsole.showToast('SERIAL LINK', 'Reconnected to authorized ESP32 hardware node at 115200 baud.', 'success');
+                    }
+                    if (this.serialReceiver.sendSerialCommand) {
+                        await new Promise(resolve => setTimeout(resolve, 150));
+                        const lastKnownLiveWin = this.getLastContiguousLiveWin();
+                        if (lastKnownLiveWin === 0) {
+                            await this.serialReceiver.sendSerialCommand({ cmd: 'win_reset' });
+                        } else {
+                            this._sdSyncAddedCount = 0;
+                            await this.serialReceiver.sendSerialCommand({ cmd: 'sd_sync', since_win: lastKnownLiveWin });
+                        }
                     }
                 }
             });
@@ -2697,16 +2716,7 @@ class NexusApp {
             .sort((a, b) => a - b);
         if (ids.length === 0) return 0;
 
-        let lastContiguous = ids[0];
-        for (let i = 1; i < ids.length; i++) {
-            if (ids[i] === lastContiguous) continue;
-            if (ids[i] === lastContiguous + 1) {
-                lastContiguous = ids[i];
-            } else {
-                return lastContiguous;
-            }
-        }
-        return lastContiguous;
+        return ids[ids.length - 1];
     }
 
     async connectSerial() {
@@ -2734,6 +2744,7 @@ class NexusApp {
                 if (lastKnownLiveWin === 0) {
                     await this.serialReceiver.sendSerialCommand({ cmd: 'win_reset' });
                 } else {
+                    this._sdSyncAddedCount = 0;
                     await this.serialReceiver.sendSerialCommand({ cmd: 'sd_sync', since_win: lastKnownLiveWin });
                 }
             }
@@ -2933,17 +2944,21 @@ class NexusApp {
             if (Number.isFinite(syncWinId) && this.allWindows.some(w => Number(w.window_id) === syncWinId)) {
                 return;
             }
+            this._sdSyncAddedCount = (this._sdSyncAddedCount || 0) + 1;
         }
+        let recordWinId;
         if (typeof payload.win !== 'undefined' && payload.win !== null) {
-            const incomingWin = parseInt(payload.win, 10);
-            if (source === 'live (serial)' && Number.isFinite(incomingWin) && incomingWin <= 1 && this.windowCount > 1) {
+            recordWinId = parseInt(payload.win, 10);
+            if (source === 'live (serial)' && Number.isFinite(recordWinId) && recordWinId <= 1 && this.windowCount > 1) {
                 this.rearmLiveWarmup();
             }
-            this.windowCount = source === 'sd_sync' ? Math.max(this.windowCount, incomingWin) : incomingWin;
+            this.windowCount = source === 'sd_sync' ? Math.max(this.windowCount, recordWinId) : recordWinId;
         } else if (typeof payload.window_id !== 'undefined' && payload.window_id !== null) {
-            this.windowCount = parseInt(payload.window_id, 10);
+            recordWinId = parseInt(payload.window_id, 10);
+            this.windowCount = source === 'sd_sync' ? Math.max(this.windowCount, recordWinId) : recordWinId;
         } else {
             this.windowCount++;
+            recordWinId = this.windowCount;
         }
         this.sessionWindowCount++;
         const nfcCount = parseInt(payload.nfc, 10) || 0;
@@ -3043,7 +3058,7 @@ class NexusApp {
         }
 
         // 2. Multi-signal correlation across 3 windows
-        this.recentFlags.push({ window: this.windowCount, flags: currentFlags, metrics });
+        this.recentFlags.push({ window: recordWinId, flags: currentFlags, metrics });
         if (this.recentFlags.length > 3) this.recentFlags.shift();
 
         const distinctFlagged = new Set();
@@ -3061,7 +3076,7 @@ class NexusApp {
         }
 
         const correlationFire = (distinctFlagged.size >= 2) || (maxZ >= 8.0) || rogueActive;
-        const inCooldown = (this.windowCount - this.lastEventWindow) <= this.cooldownWindows;
+        const inCooldown = (recordWinId - this.lastEventWindow) <= this.cooldownWindows;
 
         // Detector flags for benchmark comparison
         const flagFixed = isWarmedUp ? (payload.deauth >= this.fixedThreshold ? 1 : 0) : 0;
@@ -3077,7 +3092,7 @@ class NexusApp {
 
         let alertRecord = null;
         if (isWarmedUp && correlationFire && !inCooldown) {
-            this.lastEventWindow = this.windowCount;
+            this.lastEventWindow = recordWinId;
             this.eventCounter++;
 
             const n = Math.max(distinctFlagged.size, 1);
@@ -3113,8 +3128,8 @@ class NexusApp {
 
             alertRecord = {
                 id: `EV-${String(this.eventCounter).padStart(3, '0')}`,
-                window: this.windowCount,
-                window_id: this.windowCount,
+                window: recordWinId,
+                window_id: recordWinId,
                 time: new Date().toISOString(),
                 type: eventType,
                 type_key: typeKey,
@@ -3146,7 +3161,7 @@ class NexusApp {
         // 3. Update Primary Stacked 4-Signal Canvas Chart
         if (!silent) {
             this.chart.addMultiPoint({
-                window_id: this.windowCount,
+                window_id: recordWinId,
                 is_attack_labelled: isAttackLabelled,
                 signals: {
                     deauth: { observed: payload.deauth || 0, mean: this.baselines.deauth.mean, sd: Math.max(Math.sqrt(this.baselines.deauth.variance), this.stdDevFloor), flagged: currentFlags.deauth, z: metrics.deauth.z_score },
@@ -3176,7 +3191,7 @@ class NexusApp {
         ]);
 
         const newRow = {
-            window_id: this.windowCount,
+            window_id: recordWinId,
             rssi: rssiVal,
             z_score: dominantZ,
             deauth_rate: payload.deauth || 0,
@@ -3193,7 +3208,7 @@ class NexusApp {
 
         // Store window record
         const windowRecord = {
-            window_id: this.windowCount,
+            window_id: recordWinId,
             epoch_ms: Date.now(),
             data_source: source,
             payload,
@@ -3716,10 +3731,13 @@ class NexusApp {
                 } else if (this.chart) {
                     this.chart.render();
                 }
+                this.ledgerOffset = 0;
+                this.renderTelemetryPage(0);
+                this.syncAnomalyAlertsLogFromWindows();
             }
-            const syncedCount = Number(payload.count ?? 0);
-            if (this.opsConsole) {
-                this.opsConsole.showToast('SD SYNC', `Synced ${syncedCount} missed window(s) from ESP32 MicroSD.`, 'info');
+            const addedCount = Number(this._sdSyncAddedCount ?? 0);
+            if (this.opsConsole && addedCount > 0) {
+                this.opsConsole.showToast('SD SYNC', `Synced ${addedCount} missed window(s) from ESP32 MicroSD.`, 'info');
             }
             return;
         }

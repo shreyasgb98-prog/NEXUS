@@ -452,7 +452,7 @@ class SettingsManager {
                 } else {
                     auditBody.innerHTML = auditRows.slice(0, 20).map(row => {
                         const rawTs = row.created_at_ms ?? row.timestamp;
-                        const ts = rawTs ? new Date(rawTs).toLocaleTimeString() : (row.time || '--');
+                        const ts = rawTs ? new Date(rawTs).toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : (row.time || '--');
                         const src = row.source || row.engine || 'SYSTEM';
                         const rawAlpha = row.new_alpha ?? row.alpha;
                         const a = rawAlpha !== undefined && rawAlpha !== null ? Number(rawAlpha).toFixed(2) : '--';

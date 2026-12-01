@@ -971,6 +971,11 @@ def reset_telemetry_database(conn: Optional[sqlite3.Connection] = None) -> None:
             cursor.execute("DELETE FROM telemetry;")
         except sqlite3.OperationalError:
             pass
+        for ml_table in ("calibration_audit_log", "adaptive_model_params"):
+            try:
+                cursor.execute(f"DELETE FROM {ml_table};")
+            except sqlite3.OperationalError:
+                pass
         cursor.execute("UPDATE serial_error_counters SET total_count = 0, last_epoch_ms = 0;")
         cursor.execute("DELETE FROM baseline_metrics;")
         cursor.execute("UPDATE baseline_state SET processed_windows = 0, updated_epoch_ms = 0 WHERE id = 1;")
@@ -982,7 +987,16 @@ def reset_telemetry_database(conn: Optional[sqlite3.Connection] = None) -> None:
 def purge_simulation_database(conn: sqlite3.Connection) -> Dict[str, str]:
     """Deletes simulation telemetry, alerts, incidents, and raw frames, then vacuums the database."""
     cursor = conn.cursor()
-    for table_name in ("incident_timeline", "incidents", "alert_events", "alerts", "telemetry_windows", "raw_frames"):
+    for table_name in (
+        "incident_timeline",
+        "incidents",
+        "alert_events",
+        "alerts",
+        "telemetry_windows",
+        "raw_frames",
+        "calibration_audit_log",
+        "adaptive_model_params",
+    ):
         try:
             cursor.execute(f"DELETE FROM {table_name};")
         except sqlite3.OperationalError:
