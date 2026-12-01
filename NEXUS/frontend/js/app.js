@@ -301,8 +301,8 @@ class NexusApp {
         });
 
         // File Menu
-        bindMenu('menuExportCsv', () => { this.triggerFileDownload(this.getActiveExportUrls().csvUrl); });
-        bindMenu('menuExportJson', () => { this.triggerFileDownload(this.getActiveExportUrls().jsonUrl); });
+        bindMenu('menuExportCsv', () => { this.triggerExportCsv(); });
+        bindMenu('menuExportJson', () => { this.triggerExportJson(); });
         bindMenu('menuLoadCsv', () => {
             const inputCsv = document.getElementById('inputCsvReplay');
             if (inputCsv) inputCsv.click();
@@ -490,8 +490,8 @@ class NexusApp {
             else if (e.key === 'F4') { e.preventDefault(); this.switchTab('benchmark'); }
             else if (e.key === 'F5') { e.preventDefault(); this.switchTab('settings'); }
             else if (e.ctrlKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); this.assistant.toggleDrawer(); }
-            else if (e.ctrlKey && (e.key === 'e' || e.key === 'E')) { e.preventDefault(); this.triggerFileDownload(this.getActiveExportUrls().csvUrl); }
-            else if (e.ctrlKey && (e.key === 'j' || e.key === 'J')) { e.preventDefault(); this.triggerFileDownload(this.getActiveExportUrls().jsonUrl); }
+            else if (e.ctrlKey && (e.key === 'e' || e.key === 'E')) { e.preventDefault(); this.triggerExportCsv(); }
+            else if (e.ctrlKey && (e.key === 'j' || e.key === 'J')) { e.preventDefault(); this.triggerExportJson(); }
             else if (e.key === 'Delete') {
                 e.preventDefault();
                 const modalReset = document.getElementById('resetConfirmModal');
@@ -641,9 +641,9 @@ class NexusApp {
 
         // Data export actions
         const btnExpJson = document.getElementById('btnExportJson');
-        if (btnExpJson) btnExpJson.onclick = () => { this.triggerFileDownload(this.getActiveExportUrls().jsonUrl); };
+        if (btnExpJson) btnExpJson.onclick = () => { this.triggerExportJson(); };
         const btnExpCsv = document.getElementById('btnExportCsv');
-        if (btnExpCsv) btnExpCsv.onclick = () => { this.triggerFileDownload(this.getActiveExportUrls().csvUrl); };
+        if (btnExpCsv) btnExpCsv.onclick = () => { this.triggerExportCsv(); };
 
         // Replay Mode Controls
         const btnLoadCsv = document.getElementById('btnLoadCsv');
@@ -674,7 +674,11 @@ class NexusApp {
         });
         const scrubber = document.getElementById('replayScrubber');
         if (scrubber) {
-            scrubber.oninput = (e) => this.handleReplayScrub(parseInt(e.target.value, 10));
+            scrubber.oninput = (e) => {
+                this.replayIndex = parseInt(e.target.value, 10) || 0;
+                this.updateReplayProgressText();
+            };
+            scrubber.onchange = (e) => this.handleReplayScrub(parseInt(e.target.value, 10) || 0);
         }
 
         this.initSettings();
@@ -1059,12 +1063,14 @@ class NexusApp {
         this.setMode(savedMode, true);
 
         // Startup hydration from backend SQLite before starting live simulation ticks
-        this.hydrateFromBackend().then(() => {
-            if (this.chart) this.chart.render();
-            if (savedMode === 'SIMULATION') {
-                this.startSimulation();
-            }
-        });
+        if (this.mode !== 'REPLAY') {
+            this.hydrateFromBackend().then(() => {
+                if (this.chart) this.chart.render();
+                if (savedMode === 'SIMULATION') {
+                    this.startSimulation();
+                }
+            });
+        }
 
         if (savedMode === 'LIVE' && this.serialReceiver) {
             this.serialReceiver.autoConnect(115200).then(connected => {
@@ -1219,7 +1225,7 @@ class NexusApp {
                 if (wStart && wStart.epoch_ms) startEpoch = wStart.epoch_ms;
                 if (wEnd && wEnd.epoch_ms) endEpoch = wEnd.epoch_ms;
             }
-        } else if (this.opsConsole && this.opsConsole.activeTimeRange) {
+        } else if (this.opsConsole && ['15m', '1h', '24h'].includes(this.opsConsole.activeTimeRange)) {
             const range = this.opsConsole.activeTimeRange;
             const now = Date.now();
             if (range === '15m') startEpoch = now - 15 * 60 * 1000;
@@ -1238,6 +1244,22 @@ class NexusApp {
             jsonUrl: `/api/export/events?format=json&mode=${modeParam}${queryParams}`,
             csvUrl: `/api/export/telemetry?format=csv&mode=${modeParam}${queryParams}`
         };
+    }
+
+    triggerExportCsv() {
+        if (this.mode === 'REPLAY') {
+            this.exportCsv();
+            return;
+        }
+        this.triggerFileDownload(this.getActiveExportUrls().csvUrl);
+    }
+
+    triggerExportJson() {
+        if (this.mode === 'REPLAY') {
+            this.exportJson();
+            return;
+        }
+        this.triggerFileDownload(this.getActiveExportUrls().jsonUrl);
     }
 
     setGlobalAudioState(enabled) {
@@ -2040,7 +2062,9 @@ class NexusApp {
     }
 
     async hydrateFromBackend(explicitMode = null) {
-        const mode = (explicitMode || localStorage.getItem('nexus_active_mode') || 'SIMULATION').toUpperCase();
+        const activeMode = (explicitMode || this.mode || localStorage.getItem('nexus_active_mode') || 'SIMULATION').toUpperCase();
+        if (activeMode === 'REPLAY') return;
+        const mode = activeMode;
         const depth = parseInt(localStorage.getItem('nexus_reload_depth') || '100', 10);
         const apiBase = this.getApiBase();
         this.ledgerOffset = 0;
@@ -2362,11 +2386,11 @@ class NexusApp {
 
         // Load mode-specific settings profile
         this.loadModeSettings(newMode);
-        if ((newMode === 'SIMULATION' || newMode === 'LIVE') && this.settingsManager) {
+        if (this.settingsManager) {
             if (typeof this.settingsManager.loadMlStatus === 'function') {
                 this.settingsManager.loadMlStatus();
             }
-            if (typeof this.settingsManager.refreshDatabaseStatus === 'function') {
+            if ((newMode === 'SIMULATION' || newMode === 'LIVE') && typeof this.settingsManager.refreshDatabaseStatus === 'function') {
                 this.settingsManager.refreshDatabaseStatus();
             }
         }
@@ -2389,6 +2413,14 @@ class NexusApp {
         const menuToggleLab = document.getElementById('menuToggleLab');
         const selReloadDepth = document.getElementById('selectReloadDepth');
         const btnReloadHistory = document.getElementById('btnReloadHistory');
+        const btnExportCsv = document.getElementById('btnExportCsv');
+        const btnExportJson = document.getElementById('btnExportJson');
+        const btnLearnEnv = document.getElementById('btnLearnEnvironment') || document.getElementById('btnLearnSafeAps');
+        const triageActionIds = [
+            'btnAckInc', 'btnFpInc', 'btnResolveInc',
+            'btnAckIncident', 'btnFalsePositive', 'btnResolveIncident',
+            'btnFlyoutAck', 'btnFlyoutFp', 'btnFlyoutRes'
+        ];
 
         if (btnSim) btnSim.classList.toggle('active', newMode === 'SIMULATION');
         if (btnLive) btnLive.classList.toggle('active', newMode === 'LIVE');
@@ -2401,7 +2433,29 @@ class NexusApp {
         if (menuToggleLab) menuToggleLab.disabled = (newMode !== 'SIMULATION');
         if (selReloadDepth) selReloadDepth.disabled = (newMode === 'REPLAY');
         if (btnReloadHistory) btnReloadHistory.disabled = (newMode === 'REPLAY');
+        if (btnExportCsv) btnExportCsv.style.display = (newMode === 'REPLAY') ? 'none' : 'inline-flex';
+        if (btnExportJson) btnExportJson.style.display = (newMode === 'REPLAY') ? 'none' : 'inline-flex';
+        if (btnLearnEnv) {
+            btnLearnEnv.disabled = (newMode === 'REPLAY');
+            btnLearnEnv.style.display = (newMode === 'REPLAY') ? 'none' : 'inline-flex';
+        }
+        triageActionIds.forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.disabled = (newMode === 'REPLAY');
+                el.style.display = (newMode === 'REPLAY') ? 'none' : '';
+            }
+        });
+        if (this.incidentManager && this.incidentManager.selectedIncident) {
+            this.incidentManager.renderDefensivePlaybook(this.incidentManager.selectedIncident);
+        }
         this.applyLabModeVisibility();
+
+        const cardStorage = document.getElementById('cardStorageRetention');
+        const cardMl = document.getElementById('cardAdaptiveMlCalibration');
+        if (cardStorage) cardStorage.style.display = (newMode === 'REPLAY') ? 'none' : '';
+        if (cardMl) cardMl.style.display = (newMode === 'REPLAY') ? 'none' : '';
+        this.updateNodeStatusDisplay();
 
         if (replayToolbar) {
             replayToolbar.style.display = newMode === 'REPLAY' ? 'flex' : 'none';
@@ -2872,7 +2926,8 @@ class NexusApp {
         }
     }
 
-    handleTelemetryWindow(payload, source) {
+    handleTelemetryWindow(payload, source, options = {}) {
+        const silent = Boolean(options && options.silent);
         if (source === 'sd_sync') {
             const syncWinId = parseInt(payload.win ?? payload.window_id, 10);
             if (Number.isFinite(syncWinId) && this.allWindows.some(w => Number(w.window_id) === syncWinId)) {
@@ -2894,7 +2949,7 @@ class NexusApp {
         const nfcCount = parseInt(payload.nfc, 10) || 0;
         if (nfcCount > 0) {
             this.nfcCount += nfcCount;
-            this.flashNfcActivity(nfcCount);
+            if (!silent) this.flashNfcActivity(nfcCount);
         }
 
         // Parse scan_mode and pri_ch from incoming telemetry frames
@@ -2908,12 +2963,14 @@ class NexusApp {
             this.primaryChannel = parseInt(payload.ch, 10) || this.primaryChannel;
         }
 
-        // Update status bar item #statusNode with current mode
-        this.updateNodeStatusDisplay();
+        if (!silent) {
+            // Update status bar item #statusNode with current mode
+            this.updateNodeStatusDisplay();
 
-        const statusTelemetry = document.getElementById('statusTelemetry');
-        if (statusTelemetry) {
-            statusTelemetry.classList.add('active-reception');
+            const statusTelemetry = document.getElementById('statusTelemetry');
+            if (statusTelemetry) {
+                statusTelemetry.classList.add('active-reception');
+            }
         }
 
         const wasWarmup = this.isWarmup;
@@ -2925,14 +2982,16 @@ class NexusApp {
         // Adaptive Automation: On transition from WARMUP to ACTIVE, fetch scan plan and dispatch to ESP32
         if (wasWarmup && isWarmedUp && !this.scanPlanDeployed) {
             this.scanPlanDeployed = true;
-            this.fetchAndDeployAdaptiveScanPlan();
+            if (!silent) this.fetchAndDeployAdaptiveScanPlan();
         }
 
-        // Incident table dynamic warmup update and transition
-        if (this.isWarmup && this.incidentManager && this.incidentManager.incidents.length === 0) {
-            this.incidentManager.renderIncidentsTable();
-        } else if (wasWarmup && isWarmedUp && this.incidentManager) {
-            this.incidentManager.renderIncidentsTable();
+        if (!silent) {
+            // Incident table dynamic warmup update and transition
+            if (this.isWarmup && this.incidentManager && this.incidentManager.incidents.length === 0) {
+                this.incidentManager.renderIncidentsTable();
+            } else if (wasWarmup && isWarmedUp && this.incidentManager) {
+                this.incidentManager.renderIncidentsTable();
+            }
         }
         const isAttackLabelled = (typeof payload.is_attack_labelled !== 'undefined')
             ? parseInt(payload.is_attack_labelled, 10)
@@ -3010,7 +3069,7 @@ class NexusApp {
         const flagNexus = (isWarmedUp && correlationFire) ? 1 : 0;
 
         // Trigger Synthetic Workstation Audio Radar on anomaly trigger
-        if (isWarmedUp && (correlationFire || flagAdaptive === 1)) {
+        if (!silent && isWarmedUp && (correlationFire || flagAdaptive === 1)) {
             if (window.audioRadar) {
                 window.audioRadar.playThreatChirp("HIGH");
             }
@@ -3073,26 +3132,30 @@ class NexusApp {
             if (this.allEvents.length > 500) {
                 this.allEvents.shift();
             }
-            this.tableManager.addAlertEvent(alertRecord);
+            if (!silent) {
+                this.tableManager.addAlertEvent(alertRecord);
+            }
 
             // Hook Incident Management Workflow & Audio Alerts
-            const incident = this.incidentManager.createIncidentFromAlert(alertRecord);
+            const incident = this.incidentManager.createIncidentFromAlert(alertRecord, { silent });
             if (incident && source !== 'replay.csv' && this.mode !== 'REPLAY') {
                 this.syncIncidentToBackend(alertRecord, incident);
             }
         }
 
         // 3. Update Primary Stacked 4-Signal Canvas Chart
-        this.chart.addMultiPoint({
-            window_id: this.windowCount,
-            is_attack_labelled: isAttackLabelled,
-            signals: {
-                deauth: { observed: payload.deauth || 0, mean: this.baselines.deauth.mean, sd: Math.max(Math.sqrt(this.baselines.deauth.variance), this.stdDevFloor), flagged: currentFlags.deauth, z: metrics.deauth.z_score },
-                mgmt:   { observed: payload.mgmt || 0,   mean: this.baselines.mgmt.mean,   sd: Math.max(Math.sqrt(this.baselines.mgmt.variance), this.stdDevFloor),   flagged: currentFlags.mgmt,   z: metrics.mgmt.z_score },
-                ble:    { observed: payload.ble || 0,    mean: this.baselines.ble.mean,    sd: Math.max(Math.sqrt(this.baselines.ble.variance), this.stdDevFloor),    flagged: currentFlags.ble,    z: metrics.ble.z_score },
-                rogue:  { observed: payload.rogue || 0,  mean: this.baselines.rogue.mean,  sd: Math.max(Math.sqrt(this.baselines.rogue.variance), this.stdDevFloor),  flagged: currentFlags.rogue,  z: metrics.rogue.z_score }
-            }
-        });
+        if (!silent) {
+            this.chart.addMultiPoint({
+                window_id: this.windowCount,
+                is_attack_labelled: isAttackLabelled,
+                signals: {
+                    deauth: { observed: payload.deauth || 0, mean: this.baselines.deauth.mean, sd: Math.max(Math.sqrt(this.baselines.deauth.variance), this.stdDevFloor), flagged: currentFlags.deauth, z: metrics.deauth.z_score },
+                    mgmt:   { observed: payload.mgmt || 0,   mean: this.baselines.mgmt.mean,   sd: Math.max(Math.sqrt(this.baselines.mgmt.variance), this.stdDevFloor),   flagged: currentFlags.mgmt,   z: metrics.mgmt.z_score },
+                    ble:    { observed: payload.ble || 0,    mean: this.baselines.ble.mean,    sd: Math.max(Math.sqrt(this.baselines.ble.variance), this.stdDevFloor),    flagged: currentFlags.ble,    z: metrics.ble.z_score },
+                    rogue:  { observed: payload.rogue || 0,  mean: this.baselines.rogue.mean,  sd: Math.max(Math.sqrt(this.baselines.rogue.variance), this.stdDevFloor),  flagged: currentFlags.rogue,  z: metrics.rogue.z_score }
+                }
+            });
+        }
 
         // 4. Update Tables & Status
         let windowState = isWarmedUp ? 'ACTIVE' : `WARMUP [${this.sessionWindowCount}/${this.warmupWindows}]`;
@@ -3119,7 +3182,7 @@ class NexusApp {
             deauth_rate: payload.deauth || 0,
             state: windowState
         };
-        if (this.ledgerOffset === 0) {
+        if (!silent && this.ledgerOffset === 0) {
             if (this._vscrollRows) {
                 this._vscrollRows.unshift(newRow);
                 this.renderVirtualTelemetryWindow();
@@ -3136,6 +3199,12 @@ class NexusApp {
             payload,
             metrics,
             flags: currentFlags,
+            z_scores: {
+                deauth: metrics.deauth.z_score,
+                mgmt: metrics.mgmt.z_score,
+                ble: metrics.ble.z_score,
+                rogue: metrics.rogue.z_score
+            },
             is_attack_labelled: isAttackLabelled,
             flag_fixed: flagFixed,
             flag_adaptive: flagAdaptive,
@@ -3152,20 +3221,22 @@ class NexusApp {
             this.syncWindowToBackend(windowRecord);
         }
 
-        // Update Benchmark Metrics
-        this.computeAndRenderDetectorMetrics();
+        if (!silent) {
+            // Update Benchmark Metrics
+            this.computeAndRenderDetectorMetrics();
 
-        // Update Operational KPI Strip
-        let currentThreat = 'NORMAL';
-        if (correlationFire) currentThreat = 'CRITICAL';
-        else if (Object.values(currentFlags).some(v => v)) currentThreat = 'ELEVATED';
+            // Update Operational KPI Strip
+            let currentThreat = 'NORMAL';
+            if (correlationFire) currentThreat = 'CRITICAL';
+            else if (Object.values(currentFlags).some(v => v)) currentThreat = 'ELEVATED';
 
-        this.updateOperationalKpis(currentThreat);
-        this.updateNodeHealthCard();
+            this.updateOperationalKpis(currentThreat);
+            this.updateNodeHealthCard();
 
-        // Synchronize Operations Console
-        if (this.opsConsole) {
-            this.opsConsole.refreshViews();
+            // Synchronize Operations Console
+            if (this.opsConsole) {
+                this.opsConsole.refreshViews();
+            }
         }
     }
 
@@ -3261,7 +3332,9 @@ class NexusApp {
         const linkDot = document.querySelector('#statusPanelLink .status-panel-indicator');
 
         let modeLabel = '';
-        if (this.scanMode === 'TIERED') {
+        if (this.mode === 'REPLAY') {
+            modeLabel = 'NODE: REPLAY CSV (OFFLINE)';
+        } else if (this.scanMode === 'TIERED') {
             const ch = this.primaryChannel || 6;
             modeLabel = `NODE: ESP32-S3 | TIERED [CH:${ch} (85%) / PATROL (15%)]`;
         } else {
@@ -4249,13 +4322,37 @@ class NexusApp {
 
     handleReplayScrub(targetIndex) {
         this.stopReplay();
+        if (!this.replayWindows || this.replayWindows.length === 0) {
+            this.replayIndex = 0;
+            this.updateReplayProgressText();
+            return;
+        }
         this.replayIndex = Math.max(0, Math.min(targetIndex, this.replayWindows.length - 1));
         this.resetTelemetryState();
 
         for (let i = 0; i <= this.replayIndex; i++) {
-            this.handleTelemetryWindow(this.replayWindows[i], 'replay.csv');
+            this.handleTelemetryWindow(this.replayWindows[i], 'replay.csv', { silent: true });
         }
+
+        // Single batch UI sync after silent replay loop
+        this.rebuildChartFromWindows(this.allWindows);
+        this.syncAnomalyAlertsLogFromWindows();
+        this.ledgerOffset = 0;
+        this.renderTelemetryPage(0);
+        if (this.incidentManager) {
+            this.incidentManager.updateKpiCard();
+            this.incidentManager.renderIncidentsTable();
+            if (this.incidentManager.incidents.length > 0) {
+                this.incidentManager.selectIncident(this.incidentManager.incidents[0]);
+            }
+        }
+        this.computeAndRenderDetectorMetrics();
+        this.updateOperationalKpis();
+        this.updateNodeHealthCard();
         this.updateReplayProgressText();
+        if (this.opsConsole) {
+            this.opsConsole.refreshViews();
+        }
     }
 
     updateReplayProgressText() {

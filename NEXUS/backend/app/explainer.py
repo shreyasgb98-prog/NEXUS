@@ -81,7 +81,7 @@ class ExplainerEngine:
         self,
         event_type: str,
         evidence: Dict[str, Any],
-        top_k: int = 2,
+        top_k: int = 3,
         question: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         query = self.rag_index.format_query_from_evidence(event_type, evidence)
@@ -102,11 +102,12 @@ class ExplainerEngine:
         target_model = model or self.model_name
         target_timeout = timeout if timeout is not None else self.timeout
 
-        retrieved_docs = self.retrieve_defensive_guidance(event_type, evidence, top_k=2, question=question)
+        retrieved_docs = self.retrieve_defensive_guidance(event_type, evidence, top_k=3, question=question)
         ref_summaries = []
         for doc in retrieved_docs:
+            tech_suffix = f" ({doc['technique_id']})" if doc.get("technique_id") else ""
             ref_summaries.append(
-                f"[{doc.get('id', 'REF')}] {doc.get('title', '')}\n"
+                f"[{doc.get('id', 'REF')}] {doc.get('title', '')}{tech_suffix}\n"
                 f"Threat Mechanism: {doc.get('threat_mechanism', '')}\n"
                 f"Mitigation: {doc.get('defensive_mitigation', '')}"
             )

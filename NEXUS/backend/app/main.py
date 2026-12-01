@@ -124,6 +124,24 @@ async def lifespan(app_instance: FastAPI):
             asyncio.create_task(assistant_engine.is_ollama_reachable(assistant_engine.ollama_url))
     except Exception as exc:
         logger.warning("Ollama pre-warm check failed during startup: %s", exc)
+    for raw_mode in ("simulation", "live"):
+        mode_key = resolve_db_mode(mode_param=raw_mode)
+        conn = None
+        try:
+            conn = get_connection(db_mode=mode_key)
+            clean_count = db_count_clean_training_windows(mode=mode_key, conn=conn)
+            if clean_count >= MIN_ML_SAMPLES:
+                clean_rows = db_fetch_clean_training_windows(limit=500, mode=mode_key, conn=conn)
+                params = db_get_adaptive_params(mode=mode_key, conn=conn)
+                ml_models[mode_key].fit_clean_windows(
+                    clean_rows,
+                    contamination=float(params.get("ml_contamination", 0.03)),
+                )
+        except Exception as exc:
+            logger.warning("Startup ML warmup failed for mode=%s: %s", mode_key, exc)
+        finally:
+            if conn is not None:
+                conn.close()
     yield
 
 app = FastAPI(title="NEXUS AI Telemetry Service", version="1.0.0", lifespan=lifespan)
@@ -1167,11 +1185,13 @@ def get_alerts_history(limit: int = 50):
 def query_logs(
     q: Optional[str] = None,
     data_source: Optional[str] = None,
+    mode: Optional[str] = None,
     severity: Optional[str] = None,
     window_id: Optional[int] = None,
     limit: int = 50
 ):
-    conn = get_connection()
+    db_mode_key = resolve_db_mode(mode_param=mode, data_source=data_source)
+    conn = get_connection(db_mode=db_mode_key)
     try:
         results = query_alert_logs(
             conn,

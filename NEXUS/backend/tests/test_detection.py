@@ -1,5 +1,7 @@
 import unittest
 import tempfile
+import atexit
+import shutil
 import os
 import sys
 import json
@@ -8,6 +10,12 @@ from pathlib import Path
 from unittest.mock import patch
 import requests
 from fastapi import HTTPException
+
+_TEST_DB_DIR = tempfile.mkdtemp(prefix="nexus_test_")
+os.environ["NEXUS_DB_PATH"] = os.path.join(_TEST_DB_DIR, "test_nexus.db")
+os.environ["NEXUS_SIM_DB_PATH"] = os.path.join(_TEST_DB_DIR, "test_nexus_sim.db")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+atexit.register(shutil.rmtree, _TEST_DB_DIR, ignore_errors=True)
 
 # Ensure both local and repo-root import paths resolve
 backend_dir = Path(__file__).resolve().parent.parent
@@ -1368,17 +1376,17 @@ class TestRestAndExportEndpoints(unittest.TestCase):
         self.assertEqual(res["alert_id"], "EVT-SIM-999")
         self.assertEqual(res["incident_id"], "INC-SIM-888")
 
-        # Verify window mapping persisted into SQLite nexus.db as window 55
-        conn = get_connection()
+        # Verify window mapping persisted into simulation SQLite DB as window 55
+        conn = get_connection(db_mode="simulation")
         cur = conn.cursor()
         cur.execute("SELECT window_id FROM alert_events WHERE event_id = 'EVT-SIM-999';")
         alert_row = cur.fetchone()
-        conn.close()
         self.assertIsNotNone(alert_row)
         self.assertEqual(alert_row["window_id"], 55)
 
         # Verify recent incidents tool reflects synced simulation incidents
-        recent = query_recent_incidents(limit=5)
+        recent = query_recent_incidents(limit=5, conn=conn)
+        conn.close()
         self.assertTrue(any(r["id"] == "INC-SIM-888" for r in recent))
         matching = next(r for r in recent if r["id"] == "INC-SIM-888")
         self.assertEqual(matching["title"], "Simulated Rogue Access Point Incident")
@@ -1388,7 +1396,7 @@ class TestRestAndExportEndpoints(unittest.TestCase):
         self.assertEqual(matching["event_count"], 1)
 
         # Verify Copilot ingestion for "Why was the last alert raised?"
-        intent, data = assistant_engine.route_query("Why was the last alert raised?")
+        intent, data = assistant_engine.route_query("Why was the last alert raised?", mode="simulation")
         self.assertEqual(intent, "alerts_and_incident")
         self.assertTrue(any(a["event_id"] == "EVT-SIM-999" for a in data.get("recent_alerts_300s", [])))
         self.assertTrue(any(i["id"] == "INC-SIM-888" for i in data.get("recent_incidents", [])))
@@ -1435,6 +1443,17 @@ class TestRestAndExportEndpoints(unittest.TestCase):
         self.assertGreater(len(high_results), 0)
         for row in high_results:
             self.assertEqual(row["severity"], "high")
+
+        # Clear cooldown and ingest a simulation alert for data_source="simulation" query
+        correlation_engine.last_event_window = -999
+        ingest_telemetry_window(WindowIngestPayload(
+            deauth=15,
+            mgmt=120,
+            ble=25,
+            rogue=0,
+            nfc=0,
+            data_source="simulation"
+        ))
 
         # Query 3: Filter by data_source
         sim_results = query_logs(data_source="simulation")

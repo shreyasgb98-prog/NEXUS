@@ -175,7 +175,6 @@
             <select id="selectTimeRange" class="tool-select font-mono" title="Filter active window depth">
                 <option value="65">Last 65 Wins</option>
                 <option value="150">Last 150 Wins</option>
-                <option value="500">Last 500 Wins</option>
             </select>
             <button id="btnExportCsv" class="tool-btn" title="Export raw telemetry log as CSV">Export CSV</button>
             <button id="btnExportJson" class="tool-btn" title="Export incident records as JSON">Export JSON</button>
@@ -714,7 +713,7 @@
                     </div>
 
                     <!-- Column 2: Storage & Ingest Policies -->
-                    <div class="workstation-groupbox">
+                    <div class="workstation-groupbox" id="cardStorageRetention">
                         <div class="groupbox-title">System Retention &amp; Storage Controls</div>
                         <div class="form-row">
                             <label for="inputMaxWindows">Max In-Memory Telemetry Windows</label>
@@ -895,7 +894,7 @@
                     </div>
 
                     <!-- Column 7: Phase 2 Self-Training Adaptive ML & Calibration -->
-                    <div class="workstation-groupbox" id="groupboxAdaptiveMl">
+                    <div class="workstation-groupbox" id="cardAdaptiveMlCalibration">
                         <div class="groupbox-title">Self-Training Adaptive ML &amp; Calibration</div>
                         <div class="form-row">
                             <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 6px;">
@@ -987,11 +986,8 @@
             <span id="statusTelemetry" class="status-panel-sub font-mono">
                 RX: <span id="metricWindowsProcessed" class="font-bold">0</span> wins |
                 Incidents: <span id="kpiOpenIncidents" class="font-bold">0</span> (<span id="kpiIncidentBadge">0 UNACK</span>) |
-                Alerts: <span id="metricAlertCount" class="font-bold">0</span> |
-                NFC: <span id="metricNfcReads" class="font-bold">0</span>
+                Alerts: <span id="metricAlertCount" class="font-bold">0</span>
             </span>
-            <span class="status-panel-divider">|</span>
-            <span id="nfcActivityBadge" class="status-indicator font-mono">NFC: IDLE</span>
             <span class="status-panel-divider">|</span>
             <span id="statusNvsWhitelist" class="status-indicator font-mono">NVS WL: 1 ACTIVE</span>
             <span class="status-panel-divider">|</span>

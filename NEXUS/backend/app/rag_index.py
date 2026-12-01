@@ -62,7 +62,12 @@ class DefensiveRAGIndex:
             import numpy as np
 
             self.index_dir.mkdir(parents=True, exist_ok=True)
-            self.encoder = SentenceTransformer("all-MiniLM-L6-v2")
+            try:
+                self.encoder = SentenceTransformer("all-MiniLM-L6-v2", local_files_only=True)
+            except Exception:
+                if os.getenv("HF_HUB_OFFLINE", "").lower() in ("1", "true", "yes"):
+                    raise
+                self.encoder = SentenceTransformer("all-MiniLM-L6-v2")
 
             texts = [
                 f"{doc.get('title', '')} {doc.get('description', '')} {doc.get('threat_mechanism', '')} {doc.get('defensive_mitigation', '')}"

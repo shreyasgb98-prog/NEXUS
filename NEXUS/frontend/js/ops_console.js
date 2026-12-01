@@ -5,7 +5,7 @@
 
 class OpsConsoleManager {
     constructor() {
-        this.activeTimeRange = '15m'; // '15m', '1h', '24h', or 'custom'
+        this.activeTimeRange = 'all'; // 'all', '15m', '1h', '24h', or 'custom'
         this.customRangeStart = null;
         this.customRangeEnd = null;
         this.autoRefreshInterval = 5; // seconds (0 = off)
@@ -108,6 +108,8 @@ class OpsConsoleManager {
         if (!textEl) return;
         if (this.activeTimeRange === 'custom' && this.customRangeStart != null && this.customRangeEnd != null) {
             textEl.textContent = `Range: W#${this.customRangeStart} – W#${this.customRangeEnd} (Filtered)`;
+        } else if (this.activeTimeRange === 'all' || !this.activeTimeRange) {
+            textEl.textContent = 'Range: All Stored (Full Dataset)';
         } else {
             textEl.textContent = `Range: Last ${this.activeTimeRange} (Full Dataset)`;
         }

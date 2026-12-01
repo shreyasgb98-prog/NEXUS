@@ -267,6 +267,7 @@ class SettingsManager {
     }
 
     async refreshDatabaseStatus() {
+        if (window.nexusApp && window.nexusApp.mode === 'REPLAY') return;
         // Dynamic Database Pragmas inspection
         const inDbSize = document.getElementById('inputSqliteDbSize');
         if (inDbSize) inDbSize.value = 'Loading...';
@@ -401,9 +402,13 @@ class SettingsManager {
             clearTimeout(this._mlStatusTimer);
             this._mlStatusTimer = null;
         }
+        const statusBarMl = document.getElementById('statusMlIndicator');
+        if (window.nexusApp && window.nexusApp.mode === 'REPLAY') {
+            if (statusBarMl) statusBarMl.textContent = 'ML: REPLAY (N/A)';
+            return;
+        }
         const mode = this.getActiveModeParam();
         const badge = document.getElementById('mlModelStateBadge');
-        const statusBarMl = document.getElementById('statusMlIndicator');
         const paramsEl = document.getElementById('mlActiveParamsText');
         const fpEl = document.getElementById('mlFpRateText');
         const auditBody = document.getElementById('calibrationAuditTableBody');

@@ -1759,6 +1759,8 @@ def aggregate_alert_to_incident(
             current_events = json.loads(row["associated_event_ids_json"])
         except Exception:
             current_events = []
+        if not isinstance(current_events, list):
+            current_events = []
 
         if event_id not in current_events:
             current_events.append(event_id)

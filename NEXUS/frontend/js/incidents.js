@@ -324,7 +324,8 @@ class IncidentManager {
         this.incidentCounter = maxSeq;
     }
 
-    createIncidentFromAlert(alertRecord) {
+    createIncidentFromAlert(alertRecord, options = {}) {
+        const silent = Boolean(options && options.silent);
         this.syncCounterFromIncidents();
         this.incidentCounter++;
         const now = new Date();
@@ -418,21 +419,23 @@ class IncidentManager {
 
         this.incidents.unshift(incident);
         this.unacknowledgedCount++;
-        this.updateKpiCard();
-        this.renderIncidentsTable();
+        if (!silent) {
+            this.updateKpiCard();
+            this.renderIncidentsTable();
 
-        // Audio & Desktop alerts on HIGH severity
-        if (incident.severity === 'HIGH') {
-            this.playHighSeverityAlertTone();
-            this.dispatchDesktopNotification(incident);
-        }
+            // Audio & Desktop alerts on HIGH severity
+            if (incident.severity === 'HIGH') {
+                this.playHighSeverityAlertTone();
+                this.dispatchDesktopNotification(incident);
+            }
 
-        // Auto-select latest incident in Playbook
-        this.selectIncident(incident);
+            // Auto-select latest incident in Playbook
+            this.selectIncident(incident);
 
-        // Check if Rogue AP alert
-        if (alertRecord.type.includes('evil-twin') || alertRecord.type.includes('access point')) {
-            this.triggerRogueApAlert('00:11:22:33:44:55', 'Campus-Corp-Secure', 6);
+            // Check if Rogue AP alert
+            if (alertRecord.type.includes('evil-twin') || alertRecord.type.includes('access point')) {
+                this.triggerRogueApAlert('00:11:22:33:44:55', 'Campus-Corp-Secure', 6);
+            }
         }
 
         return incident;
@@ -505,6 +508,7 @@ class IncidentManager {
     }
 
     acknowledgeIncident(incId) {
+        if (window.nexusApp && window.nexusApp.mode === 'REPLAY') return;
         const inc = this.incidents.find(i => i.id === incId);
         if (!inc) return;
         if (inc.status === 'OPEN') {
@@ -523,6 +527,7 @@ class IncidentManager {
     }
 
     markFalsePositive(incId) {
+        if (window.nexusApp && window.nexusApp.mode === 'REPLAY') return;
         const inc = this.incidents.find(i => i.id === incId);
         if (!inc) return;
 
@@ -548,6 +553,7 @@ class IncidentManager {
     }
 
     resolveIncident(incId) {
+        if (window.nexusApp && window.nexusApp.mode === 'REPLAY') return;
         const inc = this.incidents.find(i => i.id === incId);
         if (!inc) return;
         if (inc.status === 'OPEN') {
@@ -568,6 +574,7 @@ class IncidentManager {
     }
 
     async syncBackendStatus(incId, newStatus) {
+        if (window.nexusApp && window.nexusApp.mode === 'REPLAY') return;
         const apiBase = (window.nexusApp && typeof window.nexusApp.getApiBase === 'function')
             ? window.nexusApp.getApiBase()
             : (window.location.port === '8000' ? '' : 'http://127.0.0.1:8000');
@@ -1105,9 +1112,9 @@ class IncidentManager {
 
             <div class="flyout-actions-row">
                 <button class="btn btn-sm" id="btnFlyoutPcap">&#x2913; Export PCAP</button>
-                <button class="btn btn-sm" id="btnFlyoutAck">Acknowledge</button>
-                <button class="btn btn-sm btn-danger" id="btnFlyoutFp">Mark False Positive</button>
-                <button class="btn btn-sm btn-primary" id="btnFlyoutRes">Resolved</button>
+                <button class="btn btn-sm" id="btnFlyoutAck" ${window.nexusApp && window.nexusApp.mode === 'REPLAY' ? 'disabled style="display:none;"' : ''}>Acknowledge</button>
+                <button class="btn btn-sm btn-danger" id="btnFlyoutFp" ${window.nexusApp && window.nexusApp.mode === 'REPLAY' ? 'disabled style="display:none;"' : ''}>Mark False Positive</button>
+                <button class="btn btn-sm btn-primary" id="btnFlyoutRes" ${window.nexusApp && window.nexusApp.mode === 'REPLAY' ? 'disabled style="display:none;"' : ''}>Resolved</button>
             </div>
         `;
 
@@ -1268,9 +1275,9 @@ class IncidentManager {
                 </div>
                 <div class="playbook-actions">
                     <button class="btn btn-sm" id="btnExportPcap" title="${pcapTitle}">${pcapLabel}</button>
-                    <button class="btn btn-sm" id="btnAckInc" ${incident.status !== 'OPEN' ? 'disabled' : ''}>Acknowledge</button>
-                    <button class="btn btn-sm btn-danger" id="btnFpInc" ${incident.status === 'FALSE_POSITIVE' ? 'disabled' : ''}>Mark False Positive</button>
-                    <button class="btn btn-sm btn-primary" id="btnResolveInc" ${incident.status === 'RESOLVED' ? 'disabled' : ''}>Resolved</button>
+                    <button class="btn btn-sm" id="btnAckInc" ${(incident.status !== 'OPEN' || (window.nexusApp && window.nexusApp.mode === 'REPLAY')) ? 'disabled' : ''} ${window.nexusApp && window.nexusApp.mode === 'REPLAY' ? 'style="display:none;"' : ''}>Acknowledge</button>
+                    <button class="btn btn-sm btn-danger" id="btnFpInc" ${(incident.status === 'FALSE_POSITIVE' || (window.nexusApp && window.nexusApp.mode === 'REPLAY')) ? 'disabled' : ''} ${window.nexusApp && window.nexusApp.mode === 'REPLAY' ? 'style="display:none;"' : ''}>Mark False Positive</button>
+                    <button class="btn btn-sm btn-primary" id="btnResolveInc" ${(incident.status === 'RESOLVED' || (window.nexusApp && window.nexusApp.mode === 'REPLAY')) ? 'disabled' : ''} ${window.nexusApp && window.nexusApp.mode === 'REPLAY' ? 'style="display:none;"' : ''}>Resolved</button>
                 </div>
             </div>
 
